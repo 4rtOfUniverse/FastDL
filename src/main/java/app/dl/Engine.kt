@@ -25,25 +25,26 @@ object Engine {
             range?.let { setRequestProperty("Range", it) }
         }
 
-    /** Multi-connection chunk queue; falls back to one stream if the server has no Range support. */
-    fun fetch(url: String, h: Map<String, String>, out: File, progress: (Long, Long) -> Unit) {
-        val probe = open(url, h, "bytes=0-0")
-        val code = probe.responseCode
-        val total = if (code == 206) probe.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: -1L else -1L
+    val tasks = CopyOnWriteArrayList<Task>()
+
+    private fun fetch(t: Task, url: String, out: File, part: Int) {
+        val probe = open(url, t.h, "bytes=0-0")
+        val total = if (probe.responseCode == 206) probe.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: -1L else -1L
         probe.disconnect()
-        val done = AtomicLong()
         if (total <= 0) {
-            val c = open(url, h)
+            val c = open(url, t.h)
             check(c.responseCode == 200) { "HTTP ${c.responseCode}" }
-            val len = c.contentLengthLong
+            t.total = c.contentLengthLong; t.done.set(0)
             c.inputStream.use { i -> out.outputStream().use { o ->
                 val b = ByteArray(1 shl 16)
-                while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); progress(done.addAndGet(n.toLong()), len) }
+                while (!t.stop) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); t.done.addAndGet(n.toLong()) }
             } }
-            check(len < 0 || done.get() == len) { "Incomplete download" }
+            check(!t.stop && (t.total < 0 || t.done.get() == t.total)) { "Incomplete" }
             return
         }
         RandomAccessFile(out, "rw").use { it.setLength(total) }
+        val have = t.chunks[part]
+        t.total = total; t.done.set(have.sumOf { minOf(CHUNK, total - it) })
         val next = AtomicLong()
         val failed = AtomicBoolean()
         val pool = Executors.newFixedThreadPool(8)
@@ -51,34 +52,37 @@ object Engine {
             List(8) { pool.submit {
                 RandomAccessFile(out, "rw").use { f ->
                     val b = ByteArray(1 shl 16)
-                    while (!failed.get()) {
-                        var pos = next.getAndAdd(CHUNK)
-                        if (pos >= total) break
-                        val end = minOf(pos + CHUNK, total) - 1
+                    while (!failed.get() && !t.stop) {
+                        val start = next.getAndAdd(CHUNK)
+                        if (start >= total) break
+                        if (start in have) continue
+                        var pos = start
+                        val end = minOf(start + CHUNK, total) - 1
                         var tries = 0
-                        while (pos <= end && !failed.get()) try {
-                            val c = open(url, h, "bytes=$pos-$end")
+                        while (pos <= end && !failed.get() && !t.stop) try {
+                            val c = open(url, t.h, "bytes=$pos-$end")
                             if (c.responseCode != 206) {
-                                if (c.responseCode == 429) Thread.sleep((c.getHeaderFieldInt("Retry-After", 5).coerceIn(1, 60)) * 1000L)
+                                if (c.responseCode == 429) Thread.sleep(c.getHeaderFieldInt("Retry-After", 5).coerceIn(1, 60) * 1000L)
                                 throw IOException("HTTP ${c.responseCode}")
                             }
                             c.inputStream.use { i ->
-                                while (pos <= end) {
+                                while (pos <= end && !t.stop) {
                                     val n = i.read(b, 0, minOf(b.size.toLong(), end - pos + 1).toInt())
                                     if (n < 0) break
-                                    f.seek(pos); f.write(b, 0, n); pos += n
-                                    progress(done.addAndGet(n.toLong()), total)
+                                    f.seek(pos); f.write(b, 0, n); pos += n; t.done.addAndGet(n.toLong())
                                 }
                             }
-                            if (pos <= end) throw IOException("Connection closed early")
+                            if (pos <= end && !t.stop) throw IOException("Connection closed")
                         } catch (e: Exception) {
                             if (++tries > 5) { failed.set(true); throw e }
                             Thread.sleep(1000L * tries)
                         }
+                        if (pos > end) have.add(start)
                     }
                 }
             } }.forEach { it.get() }
         } finally { failed.set(true); pool.shutdown(); pool.awaitTermination(1, TimeUnit.MINUTES) }
+        check(!t.stop) { "Paused" }
     }
 
     @Suppress("DEPRECATION")
@@ -129,34 +133,56 @@ object Engine {
     }
 
     fun download(ctx: Context, name: String, url: String, h: Map<String, String>, audio: String? = null, onSaved: (Uri) -> Unit = {}) {
-        val app = ctx.applicationContext
+        val t = Task(name, url, h, audio, onSaved)
+        tasks.add(0, t); run(ctx.applicationContext, t)
+        android.widget.Toast.makeText(ctx, "Download shuru. Downloads screen dekho", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    fun tmp(c: Context, t: Task) = List(3) { File(c.cacheDir, "${t.id}.$it") }
+
+    fun run(app: Context, t: Task) {
+        if (t.running) return
+        t.running = true; t.stop = false; t.state = "Downloading"
         val nm = app.getSystemService(NotificationManager::class.java)
-        val id = (System.nanoTime() % 100000).toInt() + 2
-        fun note(text: String, pct: Int = -1) = nm.notify(id, builder(app)
-            .setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(name).setContentText(text)
-            .setOnlyAlertOnce(true).apply { if (pct >= 0) setProgress(100, pct, false) }.build())
+        val nid = (t.id % 100000).toInt() + 2
+        fun note(x: String) = nm.notify(nid, builder(app).setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(t.name).setContentText(x).build())
         val service = Intent(app, Keep::class.java)
-        active.incrementAndGet()
-        start(app, service)
+        active.incrementAndGet(); start(app, service); note("Downloading")
         thread {
-            val tmp = List(3) { File(app.cacheDir, "$id.$it") }
+            val f = tmp(app, t)
             try {
-                var last = 0L
-                val p = { d: Long, t: Long ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - last > 700) { last = now; note("${d shr 20} MB", if (t > 0) (d * 100 / t).toInt() else -1) }
+                fetch(t, t.url, f[0], 0)
+                var result = f[0]
+                if (t.audio != null) {
+                    fetch(t, t.audio, f[1], 1); t.state = "Merging"
+                    mux(f[0], f[1], f[2], t.name.endsWith(".webm")); result = f[2]
                 }
-                fetch(url, h, tmp[0], p)
-                var result = tmp[0]
-                if (audio != null) { fetch(audio, h, tmp[1], p); note("Merging…"); mux(tmp[0], tmp[1], tmp[2], name.endsWith(".webm")); result = tmp[2] }
-                val mime = if (name.endsWith(".apk")) "application/vnd.android.package-archive"
-                    else MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
-                val uri = save(app, result, name, mime)
-                note("Saved in Downloads"); onSaved(uri)
-            } catch (e: Exception) { note("Failed: ${e.cause?.message ?: e.message}") }
-            finally { tmp.forEach { it.delete() }; active.decrementAndGet(); start(app, service) }
+                val mime = if (t.name.endsWith(".apk")) "application/vnd.android.package-archive"
+                    else MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
+                val uri = save(app, result, t.name, mime)
+                t.uri = uri; t.mime = mime; t.state = "Complete"; f.forEach { it.delete() }; t.onSaved(uri)
+            } catch (e: Exception) {
+                t.state = if (t.stop) "Paused" else "Failed: ${e.cause?.message ?: e.message}"
+            } finally {
+                note(t.state); t.running = false
+                if (t.cancelled) f.forEach { it.delete() }
+                active.decrementAndGet(); start(app, service)
+            }
         }
     }
+}
+
+class Task(val name: String, val url: String, val h: Map<String, String>, val audio: String?, val onSaved: (Uri) -> Unit) {
+    val id = System.currentTimeMillis()
+    val done = AtomicLong()
+    val chunks = List(2) { ConcurrentHashMap.newKeySet<Long>() }
+    @Volatile var total = 0L
+    @Volatile var state = "Downloading"
+    @Volatile var stop = false
+    @Volatile var cancelled = false
+    @Volatile var running = false
+    var uri: Uri? = null
+    var mime = ""
 }
 
 class Keep : Service() {
