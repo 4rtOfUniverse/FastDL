@@ -160,7 +160,12 @@ object Engine {
                 val mime = if (t.name.endsWith(".apk")) "application/vnd.android.package-archive"
                     else MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
                 val uri = save(app, result, t.name, mime)
-                t.uri = uri; t.mime = mime; t.state = "Complete"; f.forEach { it.delete() }; t.onSaved(uri)
+                t.uri = uri; t.mime = mime
+                synchronized(this) {
+                    val p = app.getSharedPreferences("history", Context.MODE_PRIVATE)
+                    p.edit().putString("list", (listOf("${t.name}\t$uri\t$mime") + p.getString("list", "")!!.lines().filter { it.isNotEmpty() }).take(100).joinToString("\n")).apply()
+                }
+                t.state = "Complete"; f.forEach { it.delete() }; t.onSaved(uri)
             } catch (e: Exception) {
                 t.state = if (t.stop) "Paused" else "Failed: ${e.cause?.message ?: e.message}"
             } finally {

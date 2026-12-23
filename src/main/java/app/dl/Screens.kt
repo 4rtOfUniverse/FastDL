@@ -10,6 +10,8 @@ import kotlin.concurrent.thread
 
 class BrowserActivity : Activity() {
     private lateinit var web: WebView
+    private var full: View? = null
+    private var chrome: WebChromeClient? = null
     @Volatile private var ads = emptySet<String>()
 
     override fun onCreate(s: Bundle?) {
@@ -37,6 +39,20 @@ class BrowserActivity : Activity() {
                 AlertDialog.Builder(context).setTitle(name).setPositiveButton("Download") { _, _ -> Engine.download(context, name, u, h) }.setNegativeButton("Cancel", null).show()
             }
         }
+        val load = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        val client = object : WebChromeClient() {
+            private var done: CustomViewCallback? = null
+            override fun onProgressChanged(v: WebView, p: Int) { load.progress = p; load.visibility = if (p < 100) View.VISIBLE else View.GONE }
+            override fun onShowCustomView(view: View, cb: CustomViewCallback) {
+                full = view; done = cb; view.setBackgroundColor(android.graphics.Color.BLACK)
+                (window.decorView as FrameLayout).addView(view, FrameLayout.LayoutParams(-1, -1))
+            }
+            override fun onHideCustomView() {
+                full?.let { (window.decorView as FrameLayout).removeView(it) }
+                full = null; done?.onCustomViewHidden(); done = null
+            }
+        }
+        chrome = client; web.webChromeClient = client
         bar.setOnEditorActionListener { _, _, _ ->
             val t = bar.text.toString().trim()
             web.loadUrl(if (t.startsWith("http")) t else if ('.' in t && ' ' !in t) "https://$t" else "https://duckduckgo.com/?q=" + android.net.Uri.encode(t))
@@ -46,12 +62,13 @@ class BrowserActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(PAPER)
             addView(bar)
+            addView(load, LinearLayout.LayoutParams(-1, dp(4)))
             addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(card("⬇  Is page ka video download karo", "", "#FFD6A5") { web.url?.let { Fetch.run(this@BrowserActivity, it) } })
         })
         web.loadUrl(intent.getStringExtra("u") ?: "https://duckduckgo.com")
     }
-    @Deprecated("") override fun onBackPressed() { if (web.canGoBack()) web.goBack() else super.onBackPressed() }
+    @Deprecated("") override fun onBackPressed() { if (full != null) chrome?.onHideCustomView() else if (web.canGoBack()) web.goBack() else super.onBackPressed() }
     override fun onDestroy() { web.destroy(); super.onDestroy() }
 }
 
@@ -64,13 +81,15 @@ class DownloadsActivity : Activity() {
         val list = column()
         setContentView(ScrollView(this).apply { addView(list); setBackgroundColor(PAPER); fitsSystemWindows = true })
         val rows = HashMap<Task, () -> Unit>()
-        var shown = -1
+        var shown: List<Task>? = null
         tick = object : Runnable {
             override fun run() {
-                if (shown != Engine.tasks.size) {
-                    shown = Engine.tasks.size; list.removeAllViews(); rows.clear()
-                    list.addView(text(if (shown == 0) "Abhi koi download nahi" else "Downloads", 24f, true))
-                    Engine.tasks.forEach { t -> rows[t] = row(list, t) }
+                val current = Engine.tasks.toList()
+                if (shown != current) {
+                    shown = current; list.removeAllViews(); rows.clear()
+                    list.addView(text(if (current.isEmpty()) "Abhi koi download nahi" else "Downloads", 24f, true))
+                    current.forEach { t -> rows[t] = row(list, t) }
+                    history(list, current)
                 }
                 rows.values.forEach { it() }
                 main.postDelayed(this, 700)
@@ -78,6 +97,17 @@ class DownloadsActivity : Activity() {
         }.also { it.run() }
     }
     override fun onPause() { tick?.let { main.removeCallbacks(it) }; super.onPause() }
+
+    private fun history(list: LinearLayout, current: List<Task>) {
+        val skip = current.mapNotNull { it.uri?.toString() }.toSet()
+        val old = getSharedPreferences("history", MODE_PRIVATE).getString("list", "")!!.lines().map { it.split('\t') }.filter { it.size == 3 && it[1] !in skip }
+        if (old.isEmpty()) return
+        list.addView(text("Pehle ke downloads", 18f, true), gap())
+        old.forEach { (name, uri, mime) -> list.addView(card(name, "Kholne ke liye tap karo", "#FFFDF7") {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(uri), mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                .onFailure { Toast.makeText(this, "File nahi khul payi", Toast.LENGTH_SHORT).show() }
+        }) }
+    }
 
     private fun row(list: LinearLayout, t: Task): () -> Unit {
         val info = text("", 13f)

@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
 
+class Info(val title: String, val list: List<Q>, val thumb: String, val length: String) { val at = System.currentTimeMillis() }
 class Q(val label: String, val url: String, val audio: String?, val ext: String, val h: Map<String, String>, val save: Boolean = true)
 
 val PAPER = Color.parseColor("#F1EBDD")
@@ -29,7 +30,7 @@ fun Context.card(title: String, sub: String, color: String, go: () -> Unit) = co
 object Fetch {
     private var ready = false
     private var updated = false
-    private val cache = HashMap<String, Pair<String, List<Q>>>()
+    private val cache = HashMap<String, Info>()
 
     @Synchronized private fun init(c: Context) { if (!ready) { YoutubeDL.getInstance().init(c); ready = true } }
     @Synchronized private fun update(c: Context) {
@@ -38,15 +39,15 @@ object Fetch {
     }
     fun warm(c: Context) = thread { runCatching { init(c); update(c) } }
 
-    private fun extract(c: Context, u: String): Pair<String, List<Q>> {
+    private fun extract(c: Context, u: String): Info {
         val r = YoutubeDLRequest(u).addOption("-J").addOption("--no-playlist").addOption("--socket-timeout", "15")
         val js = File(c.applicationInfo.nativeLibraryDir, "libqjs.so")
         if (js.exists()) r.addOption("--js-runtimes", "quickjs:${js.path}")
-        return parse(JSONObject(YoutubeDL.getInstance().execute(r).out)).also { check(it.second.isNotEmpty()) { "Koi downloadable format nahi mila" } }
+        return parse(JSONObject(YoutubeDL.getInstance().execute(r).out)).also { check(it.list.isNotEmpty()) { "Koi downloadable format nahi mila" } }
     }
 
     fun run(a: Activity, u: String) {
-        cache[u]?.let { return choose(a, it.first, it.second) }
+        cache[u]?.let { if (System.currentTimeMillis() - it.at < 600_000) return choose(a, it) }
         val msg = a.text("Link check ho raha hai…", 16f).apply { setPadding(a.dp(24), a.dp(24), a.dp(24), a.dp(24)) }
         var cancelled = false
         val wait = AlertDialog.Builder(a).setView(msg).setNegativeButton("Cancel") { _, _ -> cancelled = true }.setCancelable(false).show()
@@ -61,7 +62,7 @@ object Fetch {
                     val name = URLUtil.guessFileName(c.url.toString(), c.getHeaderField("Content-Disposition"), type.substringBefore(';'))
                     c.disconnect()
                     if (code in 200..299 && listOf("text/html", "mpegurl", "dash+xml").none { it in type }) {
-                        ui { wait.dismiss(); choose(a, name.substringBeforeLast('.'), listOf(Q("File: $name", u, null, name.substringAfterLast('.'), h))) }
+                        ui { wait.dismiss(); choose(a, Info(name.substringBeforeLast('.'), listOf(Q("File: $name", u, null, name.substringAfterLast('.'), h)), "", "")) }
                         return@thread
                     }
                 }
@@ -69,7 +70,7 @@ object Fetch {
                 val app = a.applicationContext
                 init(app)
                 val res = try { extract(app, u) } catch (e: Exception) { ui { msg.text = "Engine update karke dobara try…" }; update(app); extract(app, u) }
-                ui { cache[u] = res; wait.dismiss(); choose(a, res.first, res.second) }
+                ui { cache[u] = res; wait.dismiss(); choose(a, res) }
             } catch (e: Exception) {
                 Log.e("FastDL", u, e)
                 val why = e.message?.substringAfter("ERROR:")?.take(600) ?: e.toString()
@@ -83,7 +84,7 @@ object Fetch {
         }
     }
 
-    private fun parse(j: JSONObject): Pair<String, List<Q>> {
+    private fun parse(j: JSONObject): Info {
         val title = j.optString("title", "video").replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80)
         fun JSONObject.s(k: String) = if (isNull(k)) "" else optString(k)
         fun JSONObject.h() = optJSONObject("http_headers")?.let { o -> o.keys().asSequence().associateWith { o.getString(it) } } ?: emptyMap()
@@ -106,16 +107,32 @@ object Fetch {
         audios.distinctBy { it.s("ext") }.forEach { out += Q("🎵  Audio ${it.s("ext")}${it.mb()}", it.s("url"), null, it.s("ext"), it.h()) }
         all.firstOrNull { it.s("protocol").startsWith("m3u8") && it.s("manifest_url").isNotEmpty() }
             ?.let { out += Q("▶  Auto quality (sirf play)", it.s("manifest_url"), null, "m3u8", it.h(), false) }
-        return title to out
+        return Info(title, out, j.s("thumbnail"), j.s("duration_string"))
     }
 
-    private fun choose(a: Activity, title: String, list: List<Q>) {
-        AlertDialog.Builder(a).setTitle(title).setItems(list.map { it.label }.toTypedArray()) { _, i ->
-            val q = list[i]
-            AlertDialog.Builder(a).setTitle(q.label)
-                .setNeutralButton("▶ Play") { _, _ -> PlayerActivity.list = list; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) }
-                .apply { if (q.save) setPositiveButton("⬇ Download") { _, _ -> Engine.download(a, "$title.${q.ext}", q.url, q.h, q.audio) } }
-                .show()
-        }.show()
+    private fun choose(a: Activity, info: Info) {
+        val sheet = Dialog(a, android.R.style.Theme_Material_Light_NoActionBar)
+        val page = a.column()
+        if (info.thumb.isNotEmpty()) {
+            val img = ImageView(a).apply { adjustViewBounds = true; background = a.box("#FFFDF7"); clipToOutline = true }
+            page.addView(img, LinearLayout.LayoutParams(-1, a.dp(190)))
+            thread { runCatching { android.graphics.BitmapFactory.decodeStream(Engine.open(info.thumb, emptyMap()).inputStream) }.getOrNull()?.let { b -> a.runOnUiThread { img.setImageBitmap(b) } } }
+        }
+        page.addView(a.text(info.title, 18f, true), a.gap())
+        if (info.length.isNotEmpty()) page.addView(a.text("Length: ${info.length}", 13f))
+        var section = ""
+        info.list.forEachIndexed { i, q ->
+            val kind = if (q.label.startsWith("🎵")) "Audio" else "Video"
+            if (kind != section) { section = kind; page.addView(a.text(kind, 16f, true), a.gap()) }
+            page.addView(LinearLayout(a).apply {
+                background = a.box(if (kind == "Audio") "#CAFFBF" else "#FFFDF7"); gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(a.dp(12), a.dp(6), a.dp(6), a.dp(6))
+                addView(a.text(q.label, 15f), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(Button(a).apply { text = "▶"; setOnClickListener { PlayerActivity.list = info.list; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) } }, LinearLayout.LayoutParams(a.dp(60), -2))
+                if (q.save) addView(Button(a).apply { text = "⬇"; setOnClickListener { sheet.dismiss(); Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) } }, LinearLayout.LayoutParams(a.dp(60), -2))
+            }, a.gap())
+        }
+        sheet.setContentView(ScrollView(a).apply { addView(page); setBackgroundColor(PAPER); fitsSystemWindows = true })
+        sheet.show()
     }
 }
