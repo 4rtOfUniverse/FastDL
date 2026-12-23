@@ -30,8 +30,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW))
-        requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+        if (android.os.Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW))
+        requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS", "android.permission.WRITE_EXTERNAL_STORAGE"), 1)
         thread { runCatching { ads = assets.open("hosts").bufferedReader().readLines().filter { it.startsWith("0.0.0.0 ") }.map { it.split(' ')[1] }.toHashSet() } }
         thread { runCatching { prepare() } }
         web = WebView(this).apply {

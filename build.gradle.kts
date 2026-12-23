@@ -5,11 +5,11 @@ plugins {
 android {
     namespace = "app.dl"; compileSdk = 35
     defaultConfig {
-        applicationId = "app.dl.fast"; minSdk = 29; targetSdk = 35
+        applicationId = "app.dl.fast"; minSdk = 24; targetSdk = 35
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
         versionName = "$versionCode"
         buildConfigField("String", "REPO", "\"${System.getenv("GITHUB_REPOSITORY") ?: ""}\"")
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }
     }
     signingConfigs { create("rel") {
         storeFile = file("release.jks"); keyAlias = "app"
@@ -22,6 +22,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    implementation("androidx.core:core:1.15.0")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     for (m in listOf("exoplayer", "exoplayer-hls", "exoplayer-dash", "ui")) implementation("androidx.media3:media3-$m:1.8.0")
 }
