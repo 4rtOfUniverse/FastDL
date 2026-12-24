@@ -21,6 +21,7 @@ class PlayerActivity : Activity() {
     private var host = false
     private var link = ""
     private var remote = false
+    private var server: LocalServer? = null
     private var hold = 0L
     private val main = Handler(Looper.getMainLooper())
 
@@ -39,7 +40,7 @@ class PlayerActivity : Activity() {
     private fun load(url: String) {
         link = url
         val ext = android.net.Uri.parse(url).path?.substringAfterLast('.')?.lowercase()
-        if (ext in listOf("mp4", "mkv", "webm", "m3u8", "mpd")) { items = listOf(Q("Original", url, null, ext!!, emptyMap())); play(items[0], 0); return }
+        if ("/local/" in url || ext in listOf("mp4", "mkv", "webm", "m3u8", "mpd")) { items = listOf(Q("Original", url, null, "video", emptyMap())); play(items[0], 0); return }
         thread {
             val res = runCatching { Fetch.load(applicationContext, url).get().list }
             runOnUiThread {
@@ -49,6 +50,17 @@ class PlayerActivity : Activity() {
                 if (q != null) play(q, 0) else Toast.makeText(this, "Video nahi mila", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    private fun pickFile() = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*"), 7)
+
+    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        val uri = data?.data
+        if (request != 7 || result != RESULT_OK || uri == null) return
+        server?.close()
+        val s = LocalServer(applicationContext, uri).also { server = it }
+        val url = s.url() ?: return Toast.makeText(this, "Pehle Wi-Fi ya hotspot on karo", Toast.LENGTH_LONG).show()
+        quietly { p.seekTo(0) }; load(url); p.play(); changed()
     }
 
     private fun audios() {
@@ -100,23 +112,25 @@ class PlayerActivity : Activity() {
         fun button(t: String, go: () -> Unit) = Button(this).apply { text = t; setOnClickListener { go() } }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; keepScreenOn = true
-            addView(LinearLayout(context).apply {
+            addView(HorizontalScrollView(context).apply { addView(LinearLayout(context).apply {
                 addView(button("Quality") { AlertDialog.Builder(this@PlayerActivity).setItems(items.map { it.label }.toTypedArray()) { _, i -> val on = p.playWhenReady; play(items[i], p.currentPosition); quietly { p.playWhenReady = on } }.show() })
                 addView(button("Audio") { audios() })
                 if (code != null) addView(button("Code: $code") { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("room", code)) })
+                if (host) addView(button("Phone se") { pickFile() })
                 if (host) addView(button("Video badlo") {
                     val e = EditText(this@PlayerActivity)
                     AlertDialog.Builder(this@PlayerActivity).setTitle("Naya link").setView(e).setPositiveButton("Chalao") { _, _ ->
                         Regex("https?://\\S+").find(e.text)?.let { quietly { p.seekTo(0) }; load(it.value); changed() }
                     }.show()
                 })
-            })
+            }) })
             addView(PlayerView(context).apply { player = p }, LinearLayout.LayoutParams(-1, 0, 1f))
         })
         if (code == null) { items = list; play(list[intent.getIntExtra("i", 0)], 0); p.play(); return }
         room = Room(code, if (host) "c" else "s") { receive(it) }
         if (host) {
-            load(intent.getStringExtra("link")!!); p.play()
+            val first = intent.getStringExtra("link").orEmpty()
+            if (first.isEmpty()) pickFile() else { load(first); p.play() }
             main.post(object : Runnable { override fun run() { changed(); main.postDelayed(this, 2000) } })
         }
     }
@@ -125,6 +139,7 @@ class PlayerActivity : Activity() {
         main.removeCallbacksAndMessages(null)
         if (host) room?.send("s", "", true)
         room?.close()
+        server?.close()
         if (::p.isInitialized) p.release()
         super.onDestroy()
     }

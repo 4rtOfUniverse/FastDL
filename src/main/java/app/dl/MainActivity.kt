@@ -40,8 +40,7 @@ class MainActivity : Activity() {
                 .setPositiveButton("Join") { _, _ -> code.text.toString().trim().uppercase().let { if (it.length == 8) open(it, false, "") else Toast.makeText(this, "8 letter ka code daalo", Toast.LENGTH_SHORT).show() } }
                 .setNeutralButton("Room banao") { _, _ ->
                     val u = Regex("https?://\\S+").find(link.text)?.value
-                    if (u == null) link.error = "Pehle movie ka link yahan daalo"
-                    else open((1..8).map { "ABCDEFGHJKMNPQRSTUVWXYZ23456789".random() }.joinToString(""), true, u)
+                    open((1..8).map { "ABCDEFGHJKMNPQRSTUVWXYZ23456789".random() }.joinToString(""), true, u.orEmpty())
                 }.show()
         })
         for (i in 0 until page.childCount) page.getChildAt(i).rise(i)
