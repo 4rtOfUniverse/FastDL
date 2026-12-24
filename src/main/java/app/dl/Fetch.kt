@@ -11,7 +11,7 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
 
-class Info(val title: String, val list: List<Q>, val thumb: String, val length: String) { val at = System.currentTimeMillis() }
+class Info(val title: String, val list: List<Q>, val thumb: String, val length: String) { val at = System.currentTimeMillis(); var note = "" }
 class Q(val label: String, val url: String, val audio: String?, val ext: String, val h: Map<String, String>, val save: Boolean = true)
 
 val PAPER = Color.parseColor("#F1EBDD")
@@ -63,17 +63,31 @@ object Fetch {
 
     /** YouTube uses the fast JVM extractor; yt-dlp is the backup and handles every other site. */
     private fun extract(c: Context, u: String): Info {
-        if ("youtube.com" in u || "youtu.be" in u)
-            runCatching { Tube.info(u) }.onSuccess { return it }.onFailure { Log.e("FastDL", "fast extractor", it) }
+        val start = System.currentTimeMillis()
+        fun secs() = (System.currentTimeMillis() - start) / 1000
+        var why = ""
+        if ("youtube.com" in u || "youtu.be" in u) try {
+            return Tube.info(u).also { it.note = "Engine: fast, ${secs()}s" }
+        } catch (e: Throwable) {
+            Log.e("FastDL", "fast extractor", e)
+            why = "\nFast engine error (${secs()}s): ${e.javaClass.simpleName}: ${e.message?.take(300)}"
+        }
         init(c)
-        return try { query(c, u) } catch (e: Exception) { if (update(c, true)) query(c, u) else throw e }
+        val res = try { query(c, u) } catch (e: Exception) { if (update(c, true)) query(c, u) else throw Exception("${e.message}$why") }
+        return res.also { it.note = "Engine: backup, ${secs()}s$why" }
     }
 
     fun run(a: Activity, u: String) {
         ready(u)?.let { return choose(a, it) }
         val msg = a.text("Link check ho raha hai…", 16f).apply { setPadding(a.dp(24), a.dp(24), a.dp(24), a.dp(24)) }
         var cancelled = false
-        val wait = AlertDialog.Builder(a).setView(msg).setNegativeButton("Cancel") { _, _ -> cancelled = true }.setCancelable(false).show()
+        val clock = a.text("0s", 13f).apply { gravity = android.view.Gravity.CENTER }
+        val view = a.column().apply { addView(ProgressBar(a)); addView(msg); addView(clock) }
+        val wait = AlertDialog.Builder(a).setView(view).setNegativeButton("Cancel") { _, _ -> cancelled = true }.setCancelable(false).show()
+        val began = System.currentTimeMillis()
+        clock.post(object : Runnable {
+            override fun run() { if (wait.isShowing) { clock.text = "${(System.currentTimeMillis() - began) / 1000}s"; clock.postDelayed(this, 500) } }
+        })
         val h = buildMap { put("User-Agent", WebSettings.getDefaultUserAgent(a)); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
         fun ui(f: () -> Unit) = a.runOnUiThread { if (!cancelled && !a.isDestroyed) f() }
         thread {
@@ -110,7 +124,8 @@ object Fetch {
         val title = j.optString("title", "video").replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80)
         fun JSONObject.s(k: String) = if (isNull(k)) "" else optString(k)
         fun JSONObject.h() = optJSONObject("http_headers")?.let { o -> o.keys().asSequence().associateWith { o.getString(it) } } ?: emptyMap()
-        fun JSONObject.mb() = optLong("filesize", optLong("filesize_approx")).let { if (it > 0) "  •  ${it shr 20} MB" else "" }
+        fun JSONObject.bytes() = optLong("filesize", optLong("filesize_approx"))
+        fun mb(n: Long) = if (n > 0) "  •  %.1f MB".format(n / 1048576.0) else ""
         val a = j.optJSONArray("formats")
         val all = if (a == null) listOf(j) else (0 until a.length()).map { a.getJSONObject(it) }
         val ok = all.filter { it.s("url").startsWith("http") && it.s("protocol") in listOf("", "http", "https") && it.s("ext") != "mhtml" }
@@ -120,13 +135,15 @@ object Fetch {
         ok.filter { it.s("vcodec") != "none" }.sortedByDescending { it.optInt("height") * 10 + if (it.s("acodec") != "none") 1 else 0 }.forEach { f ->
             val height = f.optInt("height"); val ext = f.s("ext"); val v = f.s("vcodec")
             var audio: String? = null
+            var extra = 0L
             if (f.s("acodec") == "none") {
                 if (!(ext == "mp4" && v.startsWith("avc")) && !(ext == "webm" && v.startsWith("vp"))) return@forEach
-                audio = audios.firstOrNull { it.s("ext") == if (ext == "mp4") "m4a" else "webm" }?.s("url") ?: return@forEach
+                val track = audios.firstOrNull { it.s("ext") == if (ext == "mp4") "m4a" else "webm" } ?: return@forEach
+                audio = track.s("url"); extra = track.bytes()
             }
-            if (seen.add(height)) out += Q("🎬  ${if (height > 0) "${height}p" else "Video"}  $ext${f.mb()}", f.s("url"), audio, ext, f.h())
+            if (seen.add(height)) out += Q("🎬  ${if (height > 0) "${height}p" else "Video"}  $ext${mb(if (f.bytes() > 0) f.bytes() + extra else 0)}", f.s("url"), audio, ext, f.h())
         }
-        audios.distinctBy { it.s("ext") }.forEach { out += Q("🎵  Audio ${it.s("ext")}${it.mb()}", it.s("url"), null, it.s("ext"), it.h()) }
+        audios.distinctBy { it.s("ext") }.forEach { out += Q("🎵  Audio ${it.s("ext")}${mb(it.bytes())}", it.s("url"), null, it.s("ext"), it.h()) }
         all.firstOrNull { it.s("protocol").startsWith("m3u8") && it.s("manifest_url").isNotEmpty() }
             ?.let { out += Q("▶  Auto quality (sirf play)", it.s("manifest_url"), null, "m3u8", it.h(), false) }
         return Info(title, out, j.s("thumbnail"), j.s("duration_string"))
@@ -142,6 +159,9 @@ object Fetch {
         }
         page.addView(a.text(info.title, 18f, true), a.gap())
         if (info.length.isNotEmpty()) page.addView(a.text("Length: ${info.length}", 13f))
+        if (info.note.isNotEmpty()) page.addView(a.text("${info.note}\n(copy karne ke liye tap karo)", 11f).apply {
+            setOnClickListener { a.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("note", info.note)) }
+        })
         var section = ""
         info.list.forEachIndexed { i, q ->
             val kind = if (q.label.startsWith("🎵")) "Audio" else "Video"
@@ -150,8 +170,8 @@ object Fetch {
                 background = a.box(if (kind == "Audio") "#CAFFBF" else "#FFFDF7"); gravity = android.view.Gravity.CENTER_VERTICAL
                 setPadding(a.dp(12), a.dp(6), a.dp(6), a.dp(6))
                 addView(a.text(q.label, 15f), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(Button(a).apply { text = "▶"; setOnClickListener { PlayerActivity.list = info.list; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) } }, LinearLayout.LayoutParams(a.dp(60), -2))
-                if (q.save) addView(Button(a).apply { text = "⬇"; setOnClickListener { sheet.dismiss(); Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) } }, LinearLayout.LayoutParams(a.dp(60), -2))
+                addView(a.pill("▶", "#BDE0FE") { PlayerActivity.list = info.list; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) }, LinearLayout.LayoutParams(a.dp(60), -2))
+                if (q.save) addView(a.pill("⬇", "#FFD6A5") { sheet.dismiss(); Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) }, LinearLayout.LayoutParams(a.dp(60), -2))
             }, a.gap())
         }
         sheet.setContentView(ScrollView(a).apply { addView(page); setBackgroundColor(PAPER); fitsSystemWindows = true })

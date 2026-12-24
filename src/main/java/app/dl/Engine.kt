@@ -174,6 +174,17 @@ object Engine {
         fun note(x: String) = nm.notify(nid, builder(app).setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(t.name).setContentText(x).build())
         val service = Intent(app, Keep::class.java)
         active.incrementAndGet(); start(app, service); note("Downloading")
+        val open = PendingIntent.getActivity(app, 0, Intent(app, DownloadsActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val ticker = thread {
+            runCatching {
+                while (t.running) {
+                    Thread.sleep(1000)
+                    val pct = if (t.total > 0) (t.done.get() * 100 / t.total).toInt() else 0
+                    nm.notify(nid, builder(app).setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(t.name).setContentText("${t.state} $pct%")
+                        .setProgress(100, pct, t.total <= 0).setOnlyAlertOnce(true).setContentIntent(open).build())
+                }
+            }
+        }
         thread {
             val f = tmp(app, t)
             t.save = { store(app) }
@@ -196,7 +207,7 @@ object Engine {
             } catch (e: Exception) {
                 t.state = if (t.stop) "Paused" else "Failed: ${e.cause?.message ?: e.message}"
             } finally {
-                note(t.state); t.running = false
+                t.running = false; ticker.interrupt(); ticker.join(); note(t.state)
                 if (t.cancelled) f.forEach { it.delete() }
                 store(app); active.decrementAndGet(); start(app, service)
             }

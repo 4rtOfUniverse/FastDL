@@ -1,178 +1,263 @@
 package app.dl
 import android.app.*
-import android.content.Intent
+import android.content.*
+import android.net.Uri
 import android.os.*
-import android.view.View
+import android.view.*
+import android.view.inputmethod.EditorInfo
 import android.webkit.*
 import android.widget.*
 import java.io.ByteArrayInputStream
 import kotlin.concurrent.thread
 
+fun Context.pill(t: String, color: String, go: () -> Unit) = text(t, 16f, true).apply {
+    gravity = Gravity.CENTER; background = box(color); elevation = dp(3).toFloat()
+    setPadding(dp(14), dp(10), dp(14), dp(10)); isClickable = true
+    setOnClickListener { v -> v.animate().scaleX(.92f).scaleY(.92f).setDuration(60).withEndAction { v.animate().scaleX(1f).scaleY(1f).start(); go() }.start() }
+}
+fun Context.cell(weight: Float = 1f) = LinearLayout.LayoutParams(0, -2, weight).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+
+class Tab(val web: WebView) {
+    var page = ""
+    val found = java.util.concurrent.CopyOnWriteArrayList<Q>()
+}
+
 class BrowserActivity : Activity() {
-    private lateinit var web: WebView
-    private var full: View? = null
-    private var page = ""
-    private val found = java.util.concurrent.CopyOnWriteArrayList<Q>()
+    private val tabs = mutableListOf<Tab>()
+    private lateinit var cur: Tab
+    private lateinit var bar: EditText
+    private lateinit var load: ProgressBar
+    private lateinit var holder: FrameLayout
     private lateinit var label: TextView
+    private lateinit var count: TextView
+    private var full: View? = null
+    private var done: WebChromeClient.CustomViewCallback? = null
     private val later = Handler(Looper.getMainLooper())
-
-    private fun onPage(u: String) {
-        if (u == page) return
-        page = u; found.clear(); later.removeCallbacksAndMessages(null)
-        label.text = "⬇  Is page ka video download karo"
-        if (Fetch.isVideo(u)) later.postDelayed({
-            label.text = "⏳  Qualities la rahe hain…"
-            val job = Fetch.load(applicationContext, u)
-            thread {
-                val ok = runCatching { job.get() }.isSuccess
-                runOnUiThread { if (page == u) label.text = if (ok) "✅  Qualities ready, tap karo" else "⚠  Fetch nahi hua, tap karke error dekho" }
-            }
-        }, 800)
-    }
-
-    private fun sniff(r: WebResourceRequest) {
-        val ext = r.url.path?.substringAfterLast('.', "")?.lowercase() ?: return
-        if (ext !in listOf("mp4", "webm", "m4a", "mp3", "m3u8", "mpd") || r.url.scheme?.startsWith("http") != true) return
-        val u = r.url.toString().replace(Regex("&(bytestart|byteend)=\\d+"), "")
-        if (found.size >= 30 || found.any { it.url == u }) return
-        val h = HashMap(r.requestHeaders).apply { remove("Range"); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
-        found.add(Q("${if (ext == "m4a" || ext == "mp3") "🎵" else "🎬"}  Media ${found.size + 1}  $ext", u, null, ext, h, ext != "m3u8" && ext != "mpd"))
-        runOnUiThread { if (!Fetch.isVideo(page)) label.text = "⬇  ${found.size} media mile, tap karo" }
-    }
-
-    private var chrome: WebChromeClient? = null
     @Volatile private var ads = emptySet<String>()
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         thread { runCatching { ads = assets.open("hosts").bufferedReader().readLines().filter { it.startsWith("0.0.0.0 ") }.map { it.split(' ')[1] }.toHashSet() } }
-        val bar = input("Search ya website")
-        web = WebView(this).apply {
-            settings.javaScriptEnabled = true; settings.domStorageEnabled = true
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
-                    var host = r.url.host ?: return null
-                    while ('.' in host) {
-                        if (host in ads) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                        host = host.substringAfter('.')
-                    }
-                    sniff(r)
-                    return null
+        bar = input("Search ya website")
+        bar.imeOptions = EditorInfo.IME_ACTION_GO
+        bar.setOnEditorActionListener { _, _, _ ->
+            val t = bar.text.toString().trim()
+            cur.web.loadUrl(if (t.startsWith("http")) t else if ('.' in t && ' ' !in t) "https://$t" else "https://duckduckgo.com/?q=" + Uri.encode(t))
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(bar.windowToken, 0)
+            true
+        }
+        load = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        holder = FrameLayout(this)
+        count = pill("1", "#FFFDF7") { showTabs() }
+        label = pill("⬇  Download", "#FFD6A5") { grab() }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(PAPER); setPadding(dp(6), 0, dp(6), 0)
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(pill("✕", "#FFADAD") { finish() })
+                addView(bar, cell())
+                addView(count)
+            })
+            addView(load, LinearLayout.LayoutParams(-1, dp(4)))
+            addView(holder, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(label, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            addView(LinearLayout(context).apply {
+                addView(pill("◀", "#FFFDF7") { if (cur.web.canGoBack()) cur.web.goBack() }, cell())
+                addView(pill("▶", "#FFFDF7") { if (cur.web.canGoForward()) cur.web.goForward() }, cell())
+                addView(pill("⌂", "#FFFDF7") { cur.web.loadUrl(HOME) }, cell())
+                addView(pill("⟳", "#FFFDF7") { cur.web.reload() }, cell())
+                addView(pill("📥", "#CAFFBF") { startActivity(Intent(context, DownloadsActivity::class.java)) }, cell())
+            })
+        })
+        newTab(intent.getStringExtra("u") ?: HOME)
+    }
+
+    private fun newTab(url: String) {
+        if (tabs.size >= 8) return Toast.makeText(this, "8 tabs ki limit hai", Toast.LENGTH_SHORT).show()
+        val web = WebView(this)
+        val tab = Tab(web)
+        web.settings.javaScriptEnabled = true; web.settings.domStorageEnabled = true
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+                var host = r.url.host ?: return null
+                while ('.' in host) {
+                    if (host in ads) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    host = host.substringAfter('.')
                 }
-                override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = r.url.scheme?.startsWith("http") != true
-                override fun doUpdateVisitedHistory(v: WebView, u: String, reload: Boolean) { bar.setText(u); onPage(u) }
+                sniff(tab, r)
+                return null
             }
-            setDownloadListener { u, ua, cd, mime, _ ->
-                if (!u.startsWith("http")) return@setDownloadListener
-                val name = URLUtil.guessFileName(u, cd, mime)
-                val h = buildMap { put("User-Agent", ua); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
-                AlertDialog.Builder(context).setTitle(name).setPositiveButton("Download") { _, _ -> Engine.download(context, name, u, h) }.setNegativeButton("Cancel", null).show()
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = r.url.scheme?.startsWith("http") != true
+            override fun doUpdateVisitedHistory(v: WebView, u: String, reload: Boolean) {
+                if (u != tab.page) { tab.page = u; tab.found.clear(); if (tab === cur) refresh() }
             }
         }
-        val load = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        val client = object : WebChromeClient() {
-            private var done: CustomViewCallback? = null
-            override fun onProgressChanged(v: WebView, p: Int) { load.progress = p; load.visibility = if (p < 100) View.VISIBLE else View.GONE }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(v: WebView, p: Int) { if (tab === cur) progress(p) }
             override fun onShowCustomView(view: View, cb: CustomViewCallback) {
                 full = view; done = cb; view.setBackgroundColor(android.graphics.Color.BLACK)
                 (window.decorView as FrameLayout).addView(view, FrameLayout.LayoutParams(-1, -1))
             }
-            override fun onHideCustomView() {
-                full?.let { (window.decorView as FrameLayout).removeView(it) }
-                full = null; done?.onCustomViewHidden(); done = null
-            }
+            override fun onHideCustomView() = exitFull()
         }
-        chrome = client; web.webChromeClient = client
-        bar.setOnEditorActionListener { _, _, _ ->
-            val t = bar.text.toString().trim()
-            web.loadUrl(if (t.startsWith("http")) t else if ('.' in t && ' ' !in t) "https://$t" else "https://duckduckgo.com/?q=" + android.net.Uri.encode(t))
-            true
+        web.setDownloadListener { u, ua, cd, mime, _ ->
+            if (!u.startsWith("http")) return@setDownloadListener
+            val name = URLUtil.guessFileName(u, cd, mime)
+            val h = buildMap { put("User-Agent", ua); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
+            AlertDialog.Builder(this).setTitle(name).setPositiveButton("Download") { _, _ -> Engine.download(this, name, u, h) }.setNegativeButton("Cancel", null).show()
         }
-        bar.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(PAPER)
-            addView(LinearLayout(context).apply {
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                addView(Button(context).apply { text = "✕"; setOnClickListener { finish() } }, LinearLayout.LayoutParams(dp(56), -2))
-                addView(bar, LinearLayout.LayoutParams(0, -2, 1f))
-            })
-            addView(load, LinearLayout.LayoutParams(-1, dp(4)))
-            addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(card("⬇  Is page ka video download karo", "", "#FFD6A5") {
-                val u = web.url ?: return@card
-                if (found.isEmpty() || "youtu" in u || Fetch.ready(u) != null) Fetch.run(this@BrowserActivity, u)
-                else Fetch.choose(this@BrowserActivity, Info((web.title ?: "video").replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80), found.toList(), "", ""))
-            }.also { label = it.getChildAt(0) as TextView })
-        })
-        web.loadUrl(intent.getStringExtra("u") ?: "https://duckduckgo.com")
+        tabs.add(tab); show(tab); web.loadUrl(url)
     }
-    @Deprecated("") override fun onBackPressed() { if (full != null) chrome?.onHideCustomView() else if (web.canGoBack()) web.goBack() else super.onBackPressed() }
-    override fun onDestroy() { later.removeCallbacksAndMessages(null); web.destroy(); super.onDestroy() }
+
+    private fun progress(p: Int) { load.progress = p; load.visibility = if (p < 100) View.VISIBLE else View.INVISIBLE }
+
+    private fun show(t: Tab) {
+        cur = t; holder.removeAllViews(); holder.addView(t.web)
+        count.text = "▣ ${tabs.size}"; progress(t.web.progress); refresh()
+    }
+
+    private fun close(t: Tab) {
+        val i = tabs.indexOf(t); tabs.remove(t); holder.removeView(t.web); t.web.destroy()
+        if (tabs.isEmpty()) finish() else show(if (t === cur) tabs[i.coerceAtMost(tabs.size - 1)] else cur)
+    }
+
+    private fun showTabs() {
+        val list = column()
+        val d = Dialog(this, android.R.style.Theme_Material_Light_NoActionBar)
+        list.addView(pill("＋ Naya tab", "#CAFFBF") { d.dismiss(); newTab(HOME) })
+        tabs.toList().forEach { t ->
+            list.addView(LinearLayout(this).apply {
+                addView(pill((t.web.title?.ifEmpty { null } ?: "Naya tab").take(40), if (t === cur) "#BDE0FE" else "#FFFDF7") { d.dismiss(); show(t) }, cell())
+                addView(pill("✕", "#FFADAD") { d.dismiss(); close(t); if (tabs.isNotEmpty()) showTabs() })
+            }, gap())
+        }
+        d.setContentView(ScrollView(this).apply { addView(list); setBackgroundColor(PAPER); fitsSystemWindows = true })
+        d.show()
+    }
+
+    private fun refresh() {
+        val t = cur; val u = t.page
+        bar.setText(u); later.removeCallbacksAndMessages(null)
+        label.text = if (t.found.isEmpty()) "⬇  Download" else "⬇  ${t.found.size} media mile"
+        if (!Fetch.isVideo(u)) return
+        label.text = "⏳  Qualities la rahe hain…"
+        later.postDelayed({
+            val job = Fetch.load(applicationContext, u)
+            thread {
+                val ok = runCatching { job.get() }.isSuccess
+                runOnUiThread { if (!isDestroyed && cur === t && t.page == u) label.text = if (ok) "✅  Ready, download karo" else "⚠  Fetch fail, tap karke dekho" }
+            }
+        }, 800)
+    }
+
+    private fun sniff(t: Tab, r: WebResourceRequest) {
+        val ext = r.url.path?.substringAfterLast('.', "")?.lowercase() ?: return
+        if (ext !in listOf("mp4", "webm", "m4a", "mp3", "m3u8", "mpd") || r.url.scheme?.startsWith("http") != true) return
+        val u = r.url.toString().replace(Regex("&(bytestart|byteend)=\\d+"), "")
+        if (t.found.size >= 30 || t.found.any { it.url == u }) return
+        val h = HashMap(r.requestHeaders).apply { remove("Range"); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
+        t.found.add(Q("${if (ext == "m4a" || ext == "mp3") "🎵" else "🎬"}  Media ${t.found.size + 1}  $ext", u, null, ext, h, ext != "m3u8" && ext != "mpd"))
+        runOnUiThread { if (!isDestroyed && t === cur && !Fetch.isVideo(t.page)) label.text = "⬇  ${t.found.size} media mile" }
+    }
+
+    private fun grab() {
+        val u = cur.web.url ?: return
+        if (cur.found.isEmpty() || "youtu" in u || Fetch.ready(u) != null) Fetch.run(this, u)
+        else Fetch.choose(this, Info((cur.web.title ?: "video").replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80), cur.found.toList(), "", ""))
+    }
+
+    private fun exitFull() {
+        full?.let { (window.decorView as FrameLayout).removeView(it) }
+        full = null; done?.onCustomViewHidden(); done = null
+    }
+    @Deprecated("") override fun onBackPressed() {
+        if (full != null) exitFull() else if (cur.web.canGoBack()) cur.web.goBack() else if (tabs.size > 1) close(cur) else super.onBackPressed()
+    }
+    override fun onDestroy() { later.removeCallbacksAndMessages(null); tabs.forEach { it.web.destroy() }; super.onDestroy() }
+
+    companion object { private const val HOME = "https://duckduckgo.com" }
 }
 
 class DownloadsActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private var tick: Runnable? = null
+    private var shown: List<Task>? = null
 
     override fun onResume() {
         super.onResume()
         val list = column()
         setContentView(ScrollView(this).apply { addView(list); setBackgroundColor(PAPER); fitsSystemWindows = true })
-        val rows = HashMap<Task, () -> Unit>()
-        var shown: List<Task>? = null
+        val rows = mutableListOf<() -> Unit>()
+        shown = null
         tick = object : Runnable {
             override fun run() {
-                val current = Engine.tasks.toList()
+                val current = Engine.tasks.filter { it.state != "Complete" }
                 if (shown != current) {
                     shown = current; list.removeAllViews(); rows.clear()
-                    list.addView(text(if (current.isEmpty()) "Abhi koi download nahi" else "Downloads", 24f, true))
-                    current.forEach { t -> rows[t] = row(list, t) }
-                    history(list, current)
+                    list.addView(text("Downloads", 26f, true))
+                    current.forEach { rows.add(row(list, it)) }
+                    history(list)
                 }
-                rows.values.forEach { it() }
+                rows.forEach { it() }
                 main.postDelayed(this, 700)
             }
         }.also { it.run() }
     }
     override fun onPause() { tick?.let { main.removeCallbacks(it) }; super.onPause() }
 
-    private fun history(list: LinearLayout, current: List<Task>) {
-        val skip = current.mapNotNull { it.uri?.toString() }.toSet()
-        val old = getSharedPreferences("history", MODE_PRIVATE).getString("list", "")!!.lines().map { it.split('\t') }.filter { it.size == 3 && it[1] !in skip }
+    private fun prefs() = getSharedPreferences("history", MODE_PRIVATE)
+
+    private fun history(list: LinearLayout) {
+        val old = prefs().getString("list", "")!!.lines().filter { it.split('\t').size == 3 }
         if (old.isEmpty()) return
-        list.addView(text("Pehle ke downloads", 18f, true), gap())
-        old.forEach { (name, uri, mime) -> list.addView(card(name, "Kholne ke liye tap karo", "#FFFDF7") {
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(uri), mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                .onFailure { Toast.makeText(this, "File nahi khul payi", Toast.LENGTH_SHORT).show() }
-        }) }
+        list.addView(text("Complete", 18f, true), gap())
+        old.forEach { line ->
+            val (name, uri, mime) = line.split('\t')
+            list.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(pill(name, "#FFFDF7") {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(uri), mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                        .onFailure { Toast.makeText(context, "File nahi khul payi", Toast.LENGTH_SHORT).show() }
+                }, cell())
+                addView(pill("🗑", "#FFADAD") {
+                    AlertDialog.Builder(context).setTitle("Delete?").setMessage(name)
+                        .setPositiveButton("File bhi delete") { _, _ -> runCatching { contentResolver.delete(Uri.parse(uri), null, null) }; forget(line) }
+                        .setNeutralButton("Sirf list se") { _, _ -> forget(line) }
+                        .setNegativeButton("Cancel", null).show()
+                })
+            }, gap())
+        }
+    }
+
+    private fun forget(line: String) {
+        prefs().edit().putString("list", prefs().getString("list", "")!!.lines().filter { it != line }.joinToString("\n")).apply()
+        shown = null
     }
 
     private fun row(list: LinearLayout, t: Task): () -> Unit {
         val info = text("", 13f)
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        val act = Button(this)
-        val cancel = Button(this).apply { text = "Hatao"; setOnClickListener {
+        val act = pill("Pause", "#BDE0FE") { if (t.running) t.stop = true else Engine.run(applicationContext, t) }
+        val cancel = pill("Hatao", "#FFADAD") {
             t.cancelled = true; t.stop = true
             if (!t.running) Engine.tmp(applicationContext, t).forEach { it.delete() }
             Engine.tasks.remove(t); Engine.store(applicationContext)
-        } }
+        }
         list.addView(column().apply {
-            background = box("#FFFDF7"); layoutParams = gap()
+            background = box("#FFFDF7")
             addView(text(t.name, 15f, true)); addView(bar); addView(info)
-            addView(LinearLayout(context).apply { addView(act); addView(cancel) })
-        })
+            addView(LinearLayout(context).apply { addView(act, cell()); addView(cancel, cell()) })
+        }, gap())
         var last = t.done.get()
         return {
             val now = t.done.get()
-            bar.progress = if (t.state == "Complete") 100 else if (t.total > 0) (now * 100 / t.total).toInt() else 0
-            val speed = if (t.state == "Downloading") "  •  %.1f MB/s".format((now - last).coerceAtLeast(0) / 0.7 / 1048576) else ""
+            bar.isIndeterminate = t.state == "Merging" || (t.running && t.total <= 0)
+            bar.progress = if (t.total > 0) (now * 100 / t.total).toInt() else 0
+            val speed = (now - last).coerceAtLeast(0) / 0.7
             last = now
-            info.text = "${t.state}  •  ${now shr 20} / ${t.total.coerceAtLeast(0) shr 20} MB$speed"
-            act.text = if (t.state == "Complete") "Open" else if (t.running) "Pause" else "Resume"
-            act.setOnClickListener {
-                if (t.state == "Complete") runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(t.uri, t.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                else if (t.running) t.stop = true else Engine.run(applicationContext, t)
-            }
+            val eta = if (speed > 0 && t.total > now) "  •  ${((t.total - now) / speed).toInt()}s baaki" else ""
+            info.text = "${t.state}  •  ${now shr 20} / ${t.total.coerceAtLeast(0) shr 20} MB" + if (t.state == "Downloading") "  •  %.1f MB/s".format(speed / 1048576) + eta else ""
+            act.text = if (t.running) "Pause" else "Resume"
         }
     }
 }
