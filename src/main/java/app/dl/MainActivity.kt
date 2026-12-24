@@ -8,6 +8,7 @@ import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     override fun onCreate(s: Bundle?) {
+        setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(s)
         requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS", "android.permission.WRITE_EXTERNAL_STORAGE"), 1)
         Fetch.warm(applicationContext)

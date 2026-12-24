@@ -33,14 +33,13 @@ object Fetch {
     private val jobs = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.FutureTask<Info>>()
     fun isVideo(u: String) = Regex("youtube\\.com/(watch|shorts/)|youtu\\.be/|instagram\\.com/(reel|p)/|facebook\\.com/.*(videos|reel|watch)|fb\\.watch/").containsMatchIn(u)
 
-    private fun ready(u: String) = jobs[u]?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }?.takeIf { System.currentTimeMillis() - it.at < 600_000 }
+    fun ready(u: String) = jobs[u]?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }?.takeIf { System.currentTimeMillis() - it.at < 600_000 }
 
     /** One shared job per link, so a tap joins the fetch the browser already started. */
     fun load(app: Context, u: String): java.util.concurrent.FutureTask<Info> {
         if (jobs[u]?.isDone == true && ready(u) == null) jobs.remove(u)
         val job = java.util.concurrent.FutureTask<Info> {
-            init(app)
-            try { extract(app, u) } catch (e: Exception) { if (update(app, true)) extract(app, u) else throw e }
+            extract(app, u)
         }
         return jobs.putIfAbsent(u, job) ?: job.also { thread { it.run() } }
     }
@@ -54,20 +53,20 @@ object Fetch {
     }
     fun warm(c: Context) = thread { runCatching { init(c); update(c) } }
 
-    private fun query(c: Context, u: String, fast: Boolean): Info {
+    private fun query(c: Context, u: String): Info {
         val r = YoutubeDLRequest(u).addOption("-J").addOption("--no-playlist").addOption("--socket-timeout", "15")
             .addOption("--cache-dir", File(c.cacheDir, "yt-dlp").path)
         val js = File(c.applicationInfo.nativeLibraryDir, "libqjs.so")
-        if (fast) r.addOption("--extractor-args", "youtube:player_client=android_vr")
-        else if (js.exists()) r.addOption("--js-runtimes", "quickjs:${js.path}")
+        if (js.exists()) r.addOption("--js-runtimes", "quickjs:${js.path}")
         return parse(JSONObject(YoutubeDL.getInstance().execute(r).out)).also { check(it.list.isNotEmpty()) { "Koi downloadable format nahi mila" } }
     }
 
-    /** YouTube: try the client that needs no JavaScript first; use the slow path only if it returns too little. */
+    /** YouTube uses the fast JVM extractor; yt-dlp is the backup and handles every other site. */
     private fun extract(c: Context, u: String): Info {
-        val start = System.currentTimeMillis()
-        val quick = if ("youtu" in u) runCatching { query(c, u, true) }.getOrNull()?.takeIf { i -> i.list.count { it.label.startsWith("🎬") } > 1 } else null
-        return (quick ?: query(c, u, false)).also { Log.i("FastDL", "fetch ${System.currentTimeMillis() - start} ms fast=${quick != null} $u") }
+        if ("youtube.com" in u || "youtu.be" in u)
+            runCatching { Tube.info(u) }.onSuccess { return it }.onFailure { Log.e("FastDL", "fast extractor", it) }
+        init(c)
+        return try { query(c, u) } catch (e: Exception) { if (update(c, true)) query(c, u) else throw e }
     }
 
     fun run(a: Activity, u: String) {

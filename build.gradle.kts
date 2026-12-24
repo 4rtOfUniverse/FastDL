@@ -17,11 +17,13 @@ android {
     } }
     buildTypes { release { signingConfig = signingConfigs.getByName("rel") } }
     buildFeatures { buildConfig = true }
-    packaging { jniLibs { useLegacyPackaging = true } }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    packaging { resources.excludes += "META-INF/{AL2.0,LGPL2.1,DEPENDENCIES,LICENSE*,NOTICE*}"; jniLibs { useLegacyPackaging = true } }
+    compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     implementation("androidx.core:core:1.15.0")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     for (m in listOf("exoplayer", "exoplayer-hls", "exoplayer-dash", "ui")) implementation("androidx.media3:media3-$m:1.8.0")

@@ -91,12 +91,16 @@ class BrowserActivity : Activity() {
         bar.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(PAPER)
-            addView(bar)
+            addView(LinearLayout(context).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                addView(Button(context).apply { text = "✕"; setOnClickListener { finish() } }, LinearLayout.LayoutParams(dp(56), -2))
+                addView(bar, LinearLayout.LayoutParams(0, -2, 1f))
+            })
             addView(load, LinearLayout.LayoutParams(-1, dp(4)))
             addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(card("⬇  Is page ka video download karo", "", "#FFD6A5") {
                 val u = web.url ?: return@card
-                if (Fetch.isVideo(u) || found.isEmpty()) Fetch.run(this@BrowserActivity, u)
+                if (found.isEmpty() || "youtu" in u || Fetch.ready(u) != null) Fetch.run(this@BrowserActivity, u)
                 else Fetch.choose(this@BrowserActivity, Info((web.title ?: "video").replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80), found.toList(), "", ""))
             }.also { label = it.getChildAt(0) as TextView })
         })
