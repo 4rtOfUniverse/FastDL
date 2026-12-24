@@ -10,7 +10,7 @@ object Party {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var client: MqttClient? = null
-    var code = ""; var owner = false
+    var code = ""; var owner = false; var name = "Dost"
     var onMessage: ((JSONObject) -> Unit)? = null
     var last: JSONObject? = null
     val active get() = code.isNotEmpty()
@@ -32,6 +32,7 @@ object Party {
                 })
                 c.connect(MqttConnectOptions().apply { isAutomaticReconnect = true; connectionTimeout = 10 })
                 c.subscribe(listen); client = c
+                if (!isOwner) main.post { send(JSONObject().put("hello", true)) }
             } catch (e: Exception) { main.post { leave(); fail(e.message ?: "Connect nahi hua") } }
         }
     }
@@ -39,6 +40,7 @@ object Party {
     fun send(j: JSONObject) {
         val topic = "fastdl/$code/" + if (owner) "state" else "cmd"
         val keep = owner
+        j.put("by", name)
         io.execute { runCatching { client?.publish(topic, j.toString().toByteArray(), 0, keep) } }
     }
 

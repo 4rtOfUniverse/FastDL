@@ -33,14 +33,7 @@ class MainActivity : Activity() {
                 addView(tile("Downloads", "Progress aur history", R.drawable.ic_down, "#CAFFBF") { startActivity(Intent(context, DownloadsActivity::class.java)) }, cell())
             }, gap())
         }
-        page.addView(pill("Watch party join karo", "#FFFDF7") {
-            val code = input("8 letter ka room code")
-            AlertDialog.Builder(this).setView(code).setPositiveButton("Join") { _, _ ->
-                PlayerActivity.list = emptyList(); PlayerActivity.page = ""
-                Party.start(code.text.toString().trim().uppercase(), false) { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
-                startActivity(Intent(this, PlayerActivity::class.java))
-            }.show()
-        }, gap())
+        page.addView(pill("Watch party", "#FFD6A5") { partyMenu() }, gap())
         page.addView(pill("Phone ki video chalao", "#FFFDF7") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*"), 7)
         }, gap())

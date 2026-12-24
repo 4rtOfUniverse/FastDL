@@ -8,6 +8,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.*
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
+import android.content.pm.ActivityInfo
 import org.json.JSONObject
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -42,6 +44,9 @@ class PlayerActivity : Activity() {
 
     private fun receive(j: JSONObject) {
         val link = j.optString("page")
+        val who = j.optString("by", "Dost")
+        if (Party.owner && j.optBoolean("hello")) { toast("$who room me aa gaya"); return publish() }
+        if (Party.owner && p.playWhenReady != j.optBoolean("play")) toast("$who ne ${if (j.optBoolean("play")) "play" else "pause"} kiya")
         if (!Party.owner && link.isNotEmpty() && link != page) return open(link)
         if (list.isEmpty() || (!Party.owner && SystemClock.elapsedRealtime() < quietUntil)) return
         applying = true
@@ -57,8 +62,9 @@ class PlayerActivity : Activity() {
         if (loading == link) return
         loading = link; toast("Room ka video load ho raha hai…")
         Thread {
-            val info = (if ("/fdl/" in link) null else runCatching { Fetch.load(applicationContext, link).get() }.getOrNull())
-                ?: Info("video", listOf(Q("Stream", link, null, "m3u8", emptyMap())), "", "")
+            val direct = "/fdl/" in link || Regex("\\.(mp4|mkv|webm|m3u8|mpd)(\\?|$)").containsMatchIn(link)
+            val info = (if (direct) null else runCatching { Fetch.load(applicationContext, link).get() }.getOrNull())
+                ?: Info("video", listOf(Q("Stream", link, null, if (".m3u8" in link) "m3u8" else "mp4", emptyMap())), "", "")
             runOnUiThread { if (!isDestroyed && loading == link) { list = info.list; page = link; audio = null; play(0, Party.last?.optLong("pos") ?: 0) } }
         }.start()
     }
@@ -74,31 +80,52 @@ class PlayerActivity : Activity() {
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) { if (reason == Player.DISCONTINUITY_REASON_SEEK) command() }
             override fun onPlayerError(error: PlaybackException) { toast("Play nahi hua: ${error.errorCodeName}") }
         })
+        val view = PlayerView(this).apply {
+            player = p; keepScreenOn = true
+            setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS); setShowNextButton(false); setShowPreviousButton(false)
+        }
         val quality = pill("Quality", "#FFFDF7") {
-            AlertDialog.Builder(this).setItems(list.map { it.label.substringAfter("  ") }.toTypedArray()) { _, i -> play(i, p.currentPosition) }.show()
+            AlertDialog.Builder(this).setTitle("Quality").setItems(list.map { it.label.substringAfter("  ") }.toTypedArray()) { _, i -> play(i, p.currentPosition) }.show()
         }
         val language = pill("Audio", "#FFFDF7") {
             val t = list.getOrNull(index)?.tracks.orEmpty()
-            if (t.size < 2) toast("Is quality me ek hi audio hai (stream ho to player settings dekho)")
-            else AlertDialog.Builder(this).setItems(t.map { it.first }.toTypedArray()) { _, i -> audio = t[i].second; play(index, p.currentPosition) }.show()
+            if (t.size < 2) toast("Is video me ek hi audio hai")
+            else AlertDialog.Builder(this).setTitle("Audio").setItems(t.map { it.first }.toTypedArray()) { _, i -> audio = t[i].second; play(index, p.currentPosition) }.show()
         }
-        val room = pill("Watch party", "#FFD6A5") {
-            val b = AlertDialog.Builder(this).setTitle(if (Party.active) "Room code: ${Party.code}" else "Dosto ke saath dekho")
-            if (Party.active) b.setPositiveButton("Code copy") { _, _ -> getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("room", Party.code)) }
-                .setNegativeButton("Room chhodo") { _, _ -> Party.leave(); Share.stop() }
-            else b.setPositiveButton("Room banao") { _, _ ->
-                val code = (1..8).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[java.security.SecureRandom().nextInt(32)] }.joinToString("")
+        val fit = pill("Fill", "#FFFDF7") {}
+        fit.setOnClickListener {
+            val fill = view.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT
+            view.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            fit.text = if (fill) "Fit" else "Fill"
+        }
+        val rotate = pill("Rotate", "#FFFDF7") {
+            requestedOrientation = if (resources.configuration.orientation == 2) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        val room = pill("Party", "#FFD6A5") {
+            if (Party.active) AlertDialog.Builder(this).setTitle("Room ${Party.code}  ·  ${if (Party.owner) "tum host ho" else "joined"}")
+                .setPositiveButton("Code copy") { _, _ -> copy(Party.code) }
+                .setNegativeButton("Room chhodo") { _, _ -> Party.leave(); Share.stop(); toast("Room chhod diya") }.show()
+            else {
+                Party.name = userName().ifEmpty { "Host" }
+                val code = newRoomCode()
                 Party.start(code, true) { toast(it) }
-                if (page.startsWith("content:") && Share.serve(this, page).isEmpty()) toast("Phone ki video ke liye sabko same Wi-Fi ya hotspot par hona chahiye")
-                toast("Room code: $code (button dabakar copy karo)")
+                copy(code); toast("Room bana: $code")
+                if (page.startsWith("content:") && Share.serve(this, page).isEmpty()) toast("Phone ki video ke liye same Wi-Fi ya hotspot chahiye")
             }
-            b.show()
         }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; keepScreenOn = true; setBackgroundColor(PAPER)
-            addView(LinearLayout(context).apply { addView(quality, cell()); addView(language, cell()); addView(room, cell()) })
-            addView(PlayerView(context).apply { player = p; setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        val bar = LinearLayout(this).apply {
+            fitsSystemWindows = true; setPadding(dp(8), dp(8), dp(8), dp(8))
+            addView(pill("‹", "#FFFDF7") { finish() })
+            listOf(quality, language, fit, rotate, room).forEach { addView(it, cell()) }
+        }
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { bar.visibility = it })
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            addView(view, FrameLayout.LayoutParams(-1, -1))
+            addView(bar, FrameLayout.LayoutParams(-1, -2))
         })
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         Party.onMessage = { receive(it) }
         if (joining) Party.last?.let { receive(it) } else play(intent.getIntExtra("i", 0), 0)
         beat.post(object : Runnable { override fun run() { publish(); beat.postDelayed(this, 2000) } })
