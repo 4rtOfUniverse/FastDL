@@ -26,6 +26,8 @@ object Tube : Downloader() {
     fun canonical(u: String) = Regex("(?:[?&]v=|youtu\\.be/|/shorts/|/live/|/embed/)([\\w-]{11})").find(u)
         ?.takeIf { "youtu" in u }?.let { "https://www.youtube.com/watch?v=${it.groupValues[1]}" } ?: u
 
+    private fun res(v: VideoStream) = v.resolution.substringBefore('p').toIntOrNull() ?: v.height
+
     fun info(url: String): Info {
         val s = StreamInfo.getInfo(ServiceList.YouTube, canonical(url))
         val h = mapOf("User-Agent" to UA)
@@ -34,7 +36,7 @@ object Tube : Downloader() {
         val out = mutableListOf<Q>()
         val seen = mutableSetOf<Int>()
         (s.videoStreams.map { it to true } + s.videoOnlyStreams.map { it to false })
-            .filter { usable(it.first) }.sortedByDescending { it.first.height * 10 + if (it.second) 1 else 0 }
+            .filter { usable(it.first) }.sortedByDescending { res(it.first) * 10 + if (it.second) 1 else 0 }
             .forEach { (v, muxed) ->
                 val ext = v.format!!.suffix
                 var audio: String? = null
@@ -43,7 +45,8 @@ object Tube : Downloader() {
                     if (!(ext == "mp4" && codec.startsWith("avc")) && !(ext == "webm" && codec.startsWith("vp"))) return@forEach
                     audio = audios.firstOrNull { it.format!!.suffix == if (ext == "mp4") "m4a" else "webm" }?.content ?: return@forEach
                 }
-                if (seen.add(v.height)) out += Q("🎬  ${v.height}p  $ext", v.content, audio, ext, h)
+                val p = res(v)
+                if (seen.add(p)) out += Q("🎬  ${if (p > 0) "${p}p" else "Video"}  $ext", v.content, audio, ext, h)
             }
         audios.distinctBy { it.format!!.suffix }.forEach { out += Q("🎵  Audio ${it.format!!.suffix}", it.content, null, it.format!!.suffix, h) }
         check(out.isNotEmpty()) { "No streams" }

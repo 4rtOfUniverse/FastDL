@@ -4,6 +4,7 @@ import android.content.*
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.util.Log
+import android.view.View
 import android.webkit.*
 import android.widget.*
 import com.yausername.youtubedl_android.*
@@ -15,10 +16,11 @@ class Info(val title: String, val list: List<Q>, val thumb: String, val length: 
 class Q(val label: String, val url: String, val audio: String?, val ext: String, val h: Map<String, String>, val save: Boolean = true)
 
 val PAPER = Color.parseColor("#0B0D12")
-fun Context.box(c: String) = GradientDrawable().apply {
-    cornerRadius = 14 * resources.displayMetrics.density
-    setColor(Color.parseColor(if (c == "#FFD6A5") "#5566F2" else "#171A22"))
+fun Context.box(c: String): GradientDrawable {
+    val grad = when (c) { "#FFD6A5" -> "#6A5CFF" to "#A855F7"; "#BDE0FE" -> "#0EA5A4" to "#2563EB"; "#CAFFBF" -> "#F97316" to "#EC4899"; "HERO" -> "#4F46E5" to "#0EA5A4"; else -> "#1B1F2E" to "#171A27" }
+    return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor(grad.first), Color.parseColor(grad.second))).apply { cornerRadius = 20 * resources.displayMetrics.density }
 }
+fun View.rise(order: Int) { alpha = 0f; translationY = 40f; animate().alpha(1f).translationY(0f).setStartDelay(minOf(order, 8) * 45L).setDuration(260).start() }
 private val faces = HashMap<String, android.graphics.Typeface>()
 fun Context.face(bold: Boolean) = faces.getOrPut(if (bold) "medium" else "regular") { android.graphics.Typeface.createFromAsset(assets, if (bold) "medium.ttf" else "regular.ttf") }
 fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
@@ -172,16 +174,50 @@ object Fetch {
             setOnClickListener { a.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("note", info.note)) }
         })
         var section = ""
+        val unknown = mutableListOf<Pair<Q, TextView>>()
+        fun size(n: Long) = "%.1f MB".format(n / 1048576.0)
+        fun clen(u: String?) = u?.let { Regex("[?&]clen=(\\d+)").find(it)?.groupValues?.get(1)?.toLong() }
         info.list.forEachIndexed { i, q ->
-            val kind = if (q.label.startsWith("🎵")) "Audio" else "Video"
-            if (kind != section) { section = kind; page.addView(a.text(kind, 16f, true), a.gap()) }
-            page.addView(LinearLayout(a).apply {
-                background = a.box(if (kind == "Audio") "#CAFFBF" else "#FFFDF7"); gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(a.dp(12), a.dp(6), a.dp(6), a.dp(6))
-                addView(a.text(q.label.substringAfter("  "), 14f), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(a.pill("Play", "#BDE0FE") { PlayerActivity.list = info.list; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) }, LinearLayout.LayoutParams(a.dp(68), -2).apply { marginStart = a.dp(6) })
-                if (q.save) addView(a.pill("Get", "#FFD6A5") { sheet.dismiss(); if (q.ext == "m3u8") Hls.pick(a, info.title, q) else Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) }, LinearLayout.LayoutParams(a.dp(68), -2).apply { marginStart = a.dp(6) })
-            }, a.gap())
+            val audio = q.label.startsWith("🎵")
+            val kind = if (audio) "Audio" else "Video"
+            if (kind != section) { section = kind; page.addView(a.text(kind, 17f, true), a.gap()) }
+            val name = q.label.substringAfter("  ").substringBefore("  •")
+            val height = Regex("(\\d+)p").find(name)?.groupValues?.get(1)?.toInt()
+            val color = when { audio -> "#15803D"; height == null -> "#475569"; height >= 1080 -> "#C2410C"; height >= 720 -> "#6D28D9"; else -> "#0F766E" }
+            val known = q.label.substringAfter("•  ", "").ifEmpty {
+                val v = clen(q.url)
+                if (v != null && (q.audio == null || clen(q.audio) != null)) size(v + (clen(q.audio) ?: 0)) else ""
+            }
+            val detail = a.text(known.ifEmpty { if (q.ext == "m3u8") "Stream" else "Size nikal rahe hain…" }, 13f)
+            if (known.isEmpty() && q.ext != "m3u8") unknown.add(q to detail)
+            val row = LinearLayout(a).apply {
+                background = a.box("#FFFDF7"); gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(a.dp(10), a.dp(10), a.dp(8), a.dp(10))
+                addView(a.text(if (audio) "♪" else height?.let { "${it}p" } ?: "▶", 13f, true).apply {
+                    gravity = android.view.Gravity.CENTER
+                    background = GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = a.dp(14).toFloat() }
+                }, LinearLayout.LayoutParams(a.dp(58), a.dp(48)))
+                addView(LinearLayout(a).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(a.dp(12), 0, a.dp(4), 0)
+                    addView(a.text(q.ext.uppercase() + if (audio) " audio" else "", 15f, true)); addView(detail)
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(a.pill("Play", "#FFFDF7") { PlayerActivity.list = info.list; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) })
+                if (q.save) addView(a.pill("Get", "#FFD6A5") { sheet.dismiss(); if (q.ext == "m3u8") Hls.pick(a, info.title, q) else Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) },
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(6) })
+            }
+            page.addView(row, a.gap()); row.rise(i)
+        }
+        if (unknown.isNotEmpty()) thread {
+            fun total(u: String, h: Map<String, String>) = Engine.open(u, h, "bytes=0-0").let { c ->
+                (c.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: -1L).also { c.disconnect() }
+            }
+            unknown.forEach { (q, view) ->
+                val text = runCatching {
+                    val v = total(q.url, q.h); val s = q.audio?.let { total(it, q.h) } ?: 0L
+                    if (v > 0 && s >= 0) size(v + s) else "Size pata nahi"
+                }.getOrDefault("Size pata nahi")
+                a.runOnUiThread { view.text = text }
+            }
         }
         sheet.setContentView(ScrollView(a).apply { addView(page); setBackgroundColor(PAPER); fitsSystemWindows = true })
         sheet.show()

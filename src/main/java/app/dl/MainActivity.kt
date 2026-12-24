@@ -12,25 +12,36 @@ class MainActivity : Activity() {
         super.onCreate(s)
         requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS", "android.permission.WRITE_EXTERNAL_STORAGE"), 1)
         Fetch.warm(applicationContext)
-        val box = input("Video / file ka link yahan paste karo")
+        val link = input("Video / file ka link yahan paste karo")
         val page = column().apply {
-                        addView(text("FastDL", 30f, true))
-            addView(text("Link download karo, ya browser me video dhundho", 14f))
-            addView(box)
-            addView(card("Paste karo", "Clipboard se link", "#FFFDF7") {
-                val c = getSystemService(ClipboardManager::class.java).primaryClip
-                box.setText(c?.getItemAt(0)?.coerceToText(context) ?: "")
+            addView(column().apply {
+                background = box("HERO"); setPadding(dp(22), dp(30), dp(22), dp(30))
+                addView(text("FastDL", 34f, true)); addView(text("Koi bhi link do, baaki hum sambhal lenge", 14f))
             })
-            addView(card("Direct Download", "Link se quality chuno aur download ya play karo", "#FFD6A5") {
-                val u = Regex("https?://\\S+").find(box.text)?.value
-                if (u == null) box.error = "Sahi link daalo" else Fetch.run(this@MainActivity, u)
-            })
-            addView(card("Browser", "Full screen, ad block ke saath", "#BDE0FE") { startActivity(Intent(context, BrowserActivity::class.java)) })
-            addView(card("Downloads", "Progress, pause, resume, open", "#CAFFBF") { startActivity(Intent(context, DownloadsActivity::class.java)) })
+            addView(link)
+            addView(LinearLayout(context).apply {
+                addView(pill("Paste", "#FFFDF7") {
+                    link.setText(getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(context) ?: "")
+                }, cell(1f))
+                addView(pill("Fetch video", "#FFD6A5") {
+                    val u = Regex("https?://\\S+").find(link.text)?.value
+                    if (u == null) link.error = "Sahi link daalo" else Fetch.run(this@MainActivity, u)
+                }, cell(2f))
+            }, gap())
+            addView(LinearLayout(context).apply {
+                addView(tile("Browser", "Ad block ke saath", R.drawable.ic_web, "#BDE0FE") { startActivity(Intent(context, BrowserActivity::class.java)) }, cell())
+                addView(tile("Downloads", "Progress aur history", R.drawable.ic_down, "#CAFFBF") { startActivity(Intent(context, DownloadsActivity::class.java)) }, cell())
+            }, gap())
         }
+        for (i in 0 until page.childCount) page.getChildAt(i).rise(i)
         setContentView(ScrollView(this).apply { addView(page); setBackgroundColor(PAPER); fitsSystemWindows = true })
-        intent.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> Regex("https?://\\S+").find(t)?.let { box.setText(it.value); Fetch.run(this, it.value) } }
+        intent.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> Regex("https?://\\S+").find(t)?.let { link.setText(it.value); Fetch.run(this, it.value) } }
         checkUpdate()
+    }
+
+    private fun tile(title: String, sub: String, icon: Int, color: String, go: () -> Unit) = card(title, sub, color, go).apply {
+        setPadding(dp(16), dp(22), dp(16), dp(22))
+        addView(android.widget.ImageView(context).apply { setImageResource(icon) }, 0, LinearLayout.LayoutParams(dp(34), dp(34)).apply { bottomMargin = dp(18) })
     }
 
     private fun checkUpdate() = thread {

@@ -245,6 +245,7 @@ class DownloadsActivity : Activity() {
             if (!t.running) Engine.tmp(applicationContext, t).forEach { it.deleteRecursively() }
             Engine.tasks.remove(t); Engine.store(applicationContext)
         }
+        bar.progressTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#8B7BFF"))
         list.addView(column().apply {
             background = box("#FFFDF7")
             addView(text(t.name, 15f, true)); addView(bar); addView(info)
