@@ -23,8 +23,11 @@ object Tube : Downloader() {
         return Response(code, c.responseMessage, c.headerFields.filterKeys { it != null }, body, c.url.toString())
     }
 
+    fun canonical(u: String) = Regex("(?:[?&]v=|youtu\\.be/|/shorts/|/live/|/embed/)([\\w-]{11})").find(u)
+        ?.takeIf { "youtu" in u }?.let { "https://www.youtube.com/watch?v=${it.groupValues[1]}" } ?: u
+
     fun info(url: String): Info {
-        val s = StreamInfo.getInfo(ServiceList.YouTube, url)
+        val s = StreamInfo.getInfo(ServiceList.YouTube, canonical(url))
         val h = mapOf("User-Agent" to UA)
         fun usable(x: Stream) = x.isUrl && x.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && x.format != null
         val audios = s.audioStreams.filter { usable(it) }.sortedByDescending { it.averageBitrate }
