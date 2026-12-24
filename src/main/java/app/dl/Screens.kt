@@ -11,6 +11,35 @@ import kotlin.concurrent.thread
 class BrowserActivity : Activity() {
     private lateinit var web: WebView
     private var full: View? = null
+    private var page = ""
+    private val found = java.util.concurrent.CopyOnWriteArrayList<Q>()
+    private lateinit var label: TextView
+    private val later = Handler(Looper.getMainLooper())
+
+    private fun onPage(u: String) {
+        if (u == page) return
+        page = u; found.clear(); later.removeCallbacksAndMessages(null)
+        label.text = "⬇  Is page ka video download karo"
+        if (Fetch.isVideo(u)) later.postDelayed({
+            label.text = "⏳  Qualities la rahe hain…"
+            val job = Fetch.load(applicationContext, u)
+            thread {
+                val ok = runCatching { job.get() }.isSuccess
+                runOnUiThread { if (page == u) label.text = if (ok) "✅  Qualities ready, tap karo" else "⚠  Fetch nahi hua, tap karke error dekho" }
+            }
+        }, 800)
+    }
+
+    private fun sniff(r: WebResourceRequest) {
+        val ext = r.url.path?.substringAfterLast('.', "")?.lowercase() ?: return
+        if (ext !in listOf("mp4", "webm", "m4a", "mp3", "m3u8", "mpd") || r.url.scheme?.startsWith("http") != true) return
+        val u = r.url.toString().replace(Regex("&(bytestart|byteend)=\\d+"), "")
+        if (found.size >= 30 || found.any { it.url == u }) return
+        val h = HashMap(r.requestHeaders).apply { remove("Range"); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
+        found.add(Q("${if (ext == "m4a" || ext == "mp3") "🎵" else "🎬"}  Media ${found.size + 1}  $ext", u, null, ext, h, ext != "m3u8" && ext != "mpd"))
+        runOnUiThread { if (!Fetch.isVideo(page)) label.text = "⬇  ${found.size} media mile, tap karo" }
+    }
+
     private var chrome: WebChromeClient? = null
     @Volatile private var ads = emptySet<String>()
 
@@ -27,10 +56,11 @@ class BrowserActivity : Activity() {
                         if (host in ads) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                         host = host.substringAfter('.')
                     }
+                    sniff(r)
                     return null
                 }
                 override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = r.url.scheme?.startsWith("http") != true
-                override fun doUpdateVisitedHistory(v: WebView, u: String, reload: Boolean) { bar.setText(u) }
+                override fun doUpdateVisitedHistory(v: WebView, u: String, reload: Boolean) { bar.setText(u); onPage(u) }
             }
             setDownloadListener { u, ua, cd, mime, _ ->
                 if (!u.startsWith("http")) return@setDownloadListener
@@ -64,12 +94,16 @@ class BrowserActivity : Activity() {
             addView(bar)
             addView(load, LinearLayout.LayoutParams(-1, dp(4)))
             addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(card("⬇  Is page ka video download karo", "", "#FFD6A5") { web.url?.let { Fetch.run(this@BrowserActivity, it) } })
+            addView(card("⬇  Is page ka video download karo", "", "#FFD6A5") {
+                val u = web.url ?: return@card
+                if (Fetch.isVideo(u) || found.isEmpty()) Fetch.run(this@BrowserActivity, u)
+                else Fetch.choose(this@BrowserActivity, Info((web.title ?: "video").replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80), found.toList(), "", ""))
+            }.also { label = it.getChildAt(0) as TextView })
         })
         web.loadUrl(intent.getStringExtra("u") ?: "https://duckduckgo.com")
     }
     @Deprecated("") override fun onBackPressed() { if (full != null) chrome?.onHideCustomView() else if (web.canGoBack()) web.goBack() else super.onBackPressed() }
-    override fun onDestroy() { web.destroy(); super.onDestroy() }
+    override fun onDestroy() { later.removeCallbacksAndMessages(null); web.destroy(); super.onDestroy() }
 }
 
 class DownloadsActivity : Activity() {
@@ -116,7 +150,7 @@ class DownloadsActivity : Activity() {
         val cancel = Button(this).apply { text = "Hatao"; setOnClickListener {
             t.cancelled = true; t.stop = true
             if (!t.running) Engine.tmp(applicationContext, t).forEach { it.delete() }
-            Engine.tasks.remove(t)
+            Engine.tasks.remove(t); Engine.store(applicationContext)
         } }
         list.addView(column().apply {
             background = box("#FFFDF7"); layoutParams = gap()

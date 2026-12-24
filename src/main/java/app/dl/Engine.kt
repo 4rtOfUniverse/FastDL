@@ -11,6 +11,8 @@ import java.net.*
 import java.nio.ByteBuffer
 import java.util.concurrent.*
 import java.util.concurrent.atomic.*
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.concurrent.thread
 
 object Engine {
@@ -42,8 +44,9 @@ object Engine {
             check(!t.stop && (t.total < 0 || t.done.get() == t.total)) { "Incomplete" }
             return
         }
-        RandomAccessFile(out, "rw").use { it.setLength(total) }
         val have = t.chunks[part]
+        if (out.length() != total) have.clear()
+        RandomAccessFile(out, "rw").use { it.setLength(total) }
         t.total = total; t.done.set(have.sumOf { minOf(CHUNK, total - it) })
         val next = AtomicLong()
         val failed = AtomicBoolean()
@@ -77,7 +80,7 @@ object Engine {
                             if (++tries > 5) { failed.set(true); throw e }
                             Thread.sleep(1000L * tries)
                         }
-                        if (pos > end) have.add(start)
+                        if (pos > end) { have.add(start); t.save() }
                     }
                 }
             } }.forEach { it.get() }
@@ -88,7 +91,7 @@ object Engine {
     @Suppress("DEPRECATION")
     fun builder(c: Context) = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(c, "dl") else Notification.Builder(c)
 
-    private fun start(c: Context, i: Intent) { if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i) else c.startService(i) }
+    private fun start(c: Context, i: Intent) { runCatching { if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i) else c.startService(i) } }
 
     @Suppress("DEPRECATION")
     private fun save(c: Context, src: File, name: String, mime: String): Uri {
@@ -134,11 +137,34 @@ object Engine {
 
     fun download(ctx: Context, name: String, url: String, h: Map<String, String>, audio: String? = null, onSaved: (Uri) -> Unit = {}) {
         val t = Task(name, url, h, audio, onSaved)
-        tasks.add(0, t); run(ctx.applicationContext, t)
+        tasks.add(0, t); store(ctx.applicationContext); run(ctx.applicationContext, t)
         android.widget.Toast.makeText(ctx, "Download shuru. Downloads screen dekho", android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    fun tmp(c: Context, t: Task) = List(3) { File(c.cacheDir, "${t.id}.$it") }
+    @Synchronized fun store(c: Context) {
+        val a = JSONArray()
+        tasks.filter { it.state != "Complete" }.forEach { t ->
+            a.put(JSONObject().put("id", t.id).put("name", t.name).put("url", t.url).put("audio", t.audio ?: "")
+                .put("h", JSONObject(t.h)).put("done", t.done.get()).put("total", t.total)
+                .put("c0", JSONArray(t.chunks[0].toList())).put("c1", JSONArray(t.chunks[1].toList())))
+        }
+        c.getSharedPreferences("tasks", Context.MODE_PRIVATE).edit().putString("list", a.toString()).apply()
+    }
+
+    fun restore(c: Context) = runCatching {
+        val a = JSONArray(c.getSharedPreferences("tasks", Context.MODE_PRIVATE).getString("list", "[]"))
+        for (i in 0 until a.length()) {
+            val j = a.getJSONObject(i)
+            val h = j.getJSONObject("h")
+            val t = Task(j.getString("name"), j.getString("url"), h.keys().asSequence().associateWith { h.getString(it) },
+                j.getString("audio").ifEmpty { null }, {}, j.getLong("id"))
+            t.done.set(j.getLong("done")); t.total = j.getLong("total"); t.state = "Paused"
+            for (p in 0..1) j.getJSONArray("c$p").let { x -> for (k in 0 until x.length()) t.chunks[p].add(x.getLong(k)) }
+            tasks.add(t)
+        }
+    }
+
+    fun tmp(c: Context, t: Task) = List(3) { File(c.filesDir, "${t.id}.$it") }
 
     fun run(app: Context, t: Task) {
         if (t.running) return
@@ -150,6 +176,7 @@ object Engine {
         active.incrementAndGet(); start(app, service); note("Downloading")
         thread {
             val f = tmp(app, t)
+            t.save = { store(app) }
             try {
                 fetch(t, t.url, f[0], 0)
                 var result = f[0]
@@ -171,14 +198,14 @@ object Engine {
             } finally {
                 note(t.state); t.running = false
                 if (t.cancelled) f.forEach { it.delete() }
-                active.decrementAndGet(); start(app, service)
+                store(app); active.decrementAndGet(); start(app, service)
             }
         }
     }
 }
 
-class Task(val name: String, val url: String, val h: Map<String, String>, val audio: String?, val onSaved: (Uri) -> Unit) {
-    val id = System.currentTimeMillis()
+class Task(val name: String, val url: String, val h: Map<String, String>, val audio: String?, val onSaved: (Uri) -> Unit, val id: Long = System.currentTimeMillis()) {
+    @Volatile var save: () -> Unit = {}
     val done = AtomicLong()
     val chunks = List(2) { ConcurrentHashMap.newKeySet<Long>() }
     @Volatile var total = 0L
@@ -190,7 +217,16 @@ class Task(val name: String, val url: String, val h: Map<String, String>, val au
     var mime = ""
 }
 
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW))
+        Engine.restore(this)
+    }
+}
+
 class Keep : Service() {
+    override fun onTimeout(startId: Int, fgsType: Int) { Engine.tasks.forEach { it.stop = true }; stopSelf() }
     override fun onBind(i: Intent?): IBinder? = null
     override fun onStartCommand(i: Intent?, f: Int, s: Int): Int {
         startForeground(1, Engine.builder(this).setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle("FastDL working").build())

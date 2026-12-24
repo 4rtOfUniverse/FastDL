@@ -9,7 +9,6 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        if (android.os.Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW))
         requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS", "android.permission.WRITE_EXTERNAL_STORAGE"), 1)
         Fetch.warm(applicationContext)
         val box = input("Video / file ka link yahan paste karo")

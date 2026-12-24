@@ -30,24 +30,48 @@ fun Context.card(title: String, sub: String, color: String, go: () -> Unit) = co
 object Fetch {
     private var ready = false
     private var updated = false
-    private val cache = HashMap<String, Info>()
+    private val jobs = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.FutureTask<Info>>()
+    fun isVideo(u: String) = Regex("youtube\\.com/(watch|shorts/)|youtu\\.be/|instagram\\.com/(reel|p)/|facebook\\.com/.*(videos|reel|watch)|fb\\.watch/").containsMatchIn(u)
+
+    private fun ready(u: String) = jobs[u]?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }?.takeIf { System.currentTimeMillis() - it.at < 600_000 }
+
+    /** One shared job per link, so a tap joins the fetch the browser already started. */
+    fun load(app: Context, u: String): java.util.concurrent.FutureTask<Info> {
+        if (jobs[u]?.isDone == true && ready(u) == null) jobs.remove(u)
+        val job = java.util.concurrent.FutureTask<Info> {
+            init(app)
+            try { extract(app, u) } catch (e: Exception) { if (update(app, true)) extract(app, u) else throw e }
+        }
+        return jobs.putIfAbsent(u, job) ?: job.also { thread { it.run() } }
+    }
 
     @Synchronized private fun init(c: Context) { if (!ready) { YoutubeDL.getInstance().init(c); ready = true } }
-    @Synchronized private fun update(c: Context) {
-        if (updated) return
-        runCatching { YoutubeDL.getInstance().updateYoutubeDL(c, YoutubeDL.UpdateChannel.NIGHTLY); updated = true }.onFailure { Log.e("FastDL", "update", it) }
+    @Synchronized private fun update(c: Context, force: Boolean = false): Boolean {
+        val p = c.getSharedPreferences("engine", Context.MODE_PRIVATE)
+        if (updated || (!force && System.currentTimeMillis() - p.getLong("at", 0) < 43_200_000)) return false
+        runCatching { YoutubeDL.getInstance().updateYoutubeDL(c, YoutubeDL.UpdateChannel.NIGHTLY); updated = true; p.edit().putLong("at", System.currentTimeMillis()).apply() }.onFailure { Log.e("FastDL", "update", it) }
+        return updated
     }
     fun warm(c: Context) = thread { runCatching { init(c); update(c) } }
 
-    private fun extract(c: Context, u: String): Info {
+    private fun query(c: Context, u: String, fast: Boolean): Info {
         val r = YoutubeDLRequest(u).addOption("-J").addOption("--no-playlist").addOption("--socket-timeout", "15")
+            .addOption("--cache-dir", File(c.cacheDir, "yt-dlp").path)
         val js = File(c.applicationInfo.nativeLibraryDir, "libqjs.so")
-        if (js.exists()) r.addOption("--js-runtimes", "quickjs:${js.path}")
+        if (fast) r.addOption("--extractor-args", "youtube:player_client=android_vr")
+        else if (js.exists()) r.addOption("--js-runtimes", "quickjs:${js.path}")
         return parse(JSONObject(YoutubeDL.getInstance().execute(r).out)).also { check(it.list.isNotEmpty()) { "Koi downloadable format nahi mila" } }
     }
 
+    /** YouTube: try the client that needs no JavaScript first; use the slow path only if it returns too little. */
+    private fun extract(c: Context, u: String): Info {
+        val start = System.currentTimeMillis()
+        val quick = if ("youtu" in u) runCatching { query(c, u, true) }.getOrNull()?.takeIf { i -> i.list.count { it.label.startsWith("🎬") } > 1 } else null
+        return (quick ?: query(c, u, false)).also { Log.i("FastDL", "fetch ${System.currentTimeMillis() - start} ms fast=${quick != null} $u") }
+    }
+
     fun run(a: Activity, u: String) {
-        cache[u]?.let { if (System.currentTimeMillis() - it.at < 600_000) return choose(a, it) }
+        ready(u)?.let { return choose(a, it) }
         val msg = a.text("Link check ho raha hai…", 16f).apply { setPadding(a.dp(24), a.dp(24), a.dp(24), a.dp(24)) }
         var cancelled = false
         val wait = AlertDialog.Builder(a).setView(msg).setNegativeButton("Cancel") { _, _ -> cancelled = true }.setCancelable(false).show()
@@ -67,13 +91,12 @@ object Fetch {
                     }
                 }
                 ui { msg.text = "Video ki qualities nikal rahe hain…\nPehli baar thoda time lagta hai" }
-                val app = a.applicationContext
-                init(app)
-                val res = try { extract(app, u) } catch (e: Exception) { ui { msg.text = "Engine update karke dobara try…" }; update(app); extract(app, u) }
-                ui { cache[u] = res; wait.dismiss(); choose(a, res) }
+                val start = System.currentTimeMillis()
+                val res = load(a.applicationContext, u).get()
+                ui { wait.dismiss(); Toast.makeText(a, "Fetch: ${(System.currentTimeMillis() - start) / 1000}s", Toast.LENGTH_SHORT).show(); choose(a, res) }
             } catch (e: Exception) {
                 Log.e("FastDL", u, e)
-                val why = e.message?.substringAfter("ERROR:")?.take(600) ?: e.toString()
+                val why = (e.cause ?: e).message?.substringAfter("ERROR:")?.take(600) ?: e.toString()
                 ui {
                     wait.dismiss()
                     AlertDialog.Builder(a).setTitle("Fetch nahi hua").setMessage(why)
@@ -110,7 +133,7 @@ object Fetch {
         return Info(title, out, j.s("thumbnail"), j.s("duration_string"))
     }
 
-    private fun choose(a: Activity, info: Info) {
+    fun choose(a: Activity, info: Info) {
         val sheet = Dialog(a, android.R.style.Theme_Material_Light_NoActionBar)
         val page = a.column()
         if (info.thumb.isNotEmpty()) {

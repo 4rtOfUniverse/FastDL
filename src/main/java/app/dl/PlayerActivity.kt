@@ -17,6 +17,11 @@ class PlayerActivity : Activity() {
         super.onCreate(s)
         if (list.isEmpty()) return finish()
         val p = ExoPlayer.Builder(this).build().also { player = it }
+        p.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                Toast.makeText(this@PlayerActivity, "Play nahi hua: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
+            }
+        })
         fun source(q: Q): MediaSource {
             val f = DefaultMediaSourceFactory(DefaultHttpDataSource.Factory().setDefaultRequestProperties(q.h).setAllowCrossProtocolRedirects(true))
             val v = f.createMediaSource(MediaItem.fromUri(q.url))
