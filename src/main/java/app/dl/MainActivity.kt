@@ -33,15 +33,10 @@ class MainActivity : Activity() {
                 addView(tile("Downloads", "Progress aur history", R.drawable.ic_down, "#CAFFBF") { startActivity(Intent(context, DownloadsActivity::class.java)) }, cell())
             }, gap())
         }
-        page.addView(pill("Link bina download chalao", "#BDE0FE") {
-            val u = Regex("https?://\\S+").find(link.text)?.value
-            if (u == null) link.error = "Pehle link paste karo" else streamLink(u)
+        page.addView(LinearLayout(this).apply {
+            addView(tile("Watch party", "Room join karo", R.drawable.ic_party, "#FFD6A5") { partyMenu() }, cell())
+            addView(tile("Update", "Version ${BuildConfig.VERSION_CODE}", R.drawable.ic_update, "#FFFDF7") { checkUpdate(true) }, cell())
         }, gap())
-        page.addView(pill("Watch party", "#FFD6A5") { partyMenu() }, gap())
-        page.addView(pill("Phone ki video chalao", "#FFFDF7") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*"), 7)
-        }, gap())
-        page.addView(pill("Update check karo  ·  v${BuildConfig.VERSION_CODE}", "#FFFDF7") { checkUpdate(true) }, gap())
         for (i in 0 until page.childCount) page.getChildAt(i).rise(i)
         setContentView(ScrollView(this).apply { addView(page); setBackgroundColor(PAPER); fitsSystemWindows = true })
         intent.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> Regex("https?://\\S+").find(t)?.let { link.setText(it.value); Fetch.run(this, it.value) } }

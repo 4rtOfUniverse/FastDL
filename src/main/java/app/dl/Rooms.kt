@@ -41,8 +41,11 @@ fun Activity.partyMenu() {
         getSharedPreferences("party", 0).edit().putString("name", Party.name).apply()
     }
     AlertDialog.Builder(this).setTitle("Watch party").setView(padded(name))
-        .setPositiveButton("Room banao") { _, _ -> remember(); openRoom(newRoomCode(), true); chooseSource() }
-        .setNegativeButton("Join karo") { _, _ ->
+        .setNeutralButton("Phone ki video") { _, _ ->
+            remember(); openRoom(newRoomCode(), true)
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*"), 7)
+        }
+        .setPositiveButton("Join karo") { _, _ ->
             remember()
             val code = input("8 letter ka room code")
             AlertDialog.Builder(this).setTitle("Room join").setView(padded(code)).setPositiveButton("Join") { _, _ ->

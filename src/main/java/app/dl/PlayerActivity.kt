@@ -34,7 +34,12 @@ class PlayerActivity : Activity() {
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
     private fun publish() {
-        if (Party.owner) Party.send(JSONObject().put("page", if (page.startsWith("content:")) Share.serve(this, page) else page).put("pos", p.currentPosition).put("play", p.playWhenReady))
+        if (!Party.owner) return
+        val j = JSONObject().put("page", if (page.startsWith("content:")) Share.serve(this, page) else page).put("pos", p.currentPosition).put("play", p.playWhenReady)
+        val q = list.getOrNull(index)
+        if (q != null && q.audio == null && page.startsWith("http") && listOf("youtu", "instagram.", "facebook.").none { it in page })
+            j.put("media", q.url).put("ext", q.ext).put("ua", q.h["User-Agent"].orEmpty()).put("ref", q.h["Referer"].orEmpty())
+        Party.send(j)
     }
     private fun command() {
         if (applying || !Party.active) return
@@ -62,9 +67,14 @@ class PlayerActivity : Activity() {
     private fun open(link: String) {
         if (loading == link) return
         loading = link; toast("Room ka video load ho raha hai…")
+        val host = Party.last
+        val media = host?.optString("media").orEmpty()
+        val h = mutableMapOf("User-Agent" to host?.optString("ua").orEmpty().ifEmpty { android.webkit.WebSettings.getDefaultUserAgent(this) })
+        host?.optString("ref").orEmpty().let { if (it.isNotEmpty()) h["Referer"] = it }
         Thread {
-            val file = if ("/fdl/" in link) Q("File", link, null, "mp4", emptyMap(), false)
-                else if (listOf("youtu", "instagram.", "facebook.").any { it in link }) null else directQ(link, emptyMap())
+            val file = if (media.isNotEmpty()) Q("Stream", media, null, host!!.optString("ext"), h, false)
+                else if ("/fdl/" in link) Q("File", link, null, "mp4", emptyMap(), false)
+                else if (listOf("youtu", "instagram.", "facebook.").any { it in link }) null else directQ(link, h)
             val info = file?.let { Info("video", listOf(it), "", "") }
                 ?: runCatching { Fetch.load(applicationContext, link).get() }.getOrNull()
                 ?: Info("video", listOf(Q("Stream", link, null, "mp4", emptyMap())), "", "")
