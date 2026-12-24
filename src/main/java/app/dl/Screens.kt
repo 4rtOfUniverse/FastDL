@@ -72,24 +72,24 @@ class BrowserActivity : Activity() {
     }
 
     private fun newTab(url: String) {
-        if (tabs.size >= 20) tabs.first { it !== cur }.let { tabs.remove(it); it.web.destroy() }
+        if (tabs.size >= 12) tabs.first { it !== cur }.let { old -> tabs.remove(old); old.web.destroy() }
         val web = WebView(this)
         val tab = Tab(web)
         web.settings.javaScriptEnabled = true; web.settings.domStorageEnabled = true
         web.settings.setSupportMultipleWindows(true)
-        android.webkit.ServiceWorkerController.getInstance().setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() {
-            override fun shouldInterceptRequest(r: WebResourceRequest) = if (isAd(r.url.host)) empty() else null
-        })
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
-                if (isAd(r.url.host)) return empty()
+                if (isAd(r.url.host)) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 sniff(tab, r)
                 return null
             }
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
-                if (r.url.scheme?.startsWith("http") != true || isAd(r.url.host)) return true
-                if (!r.isForMainFrame || !r.hasGesture() || r.isRedirect) return false
-                route(r.url.toString(), v.url); return true
+                if (r.url.scheme?.startsWith("http") != true) return true
+                if (!r.isForMainFrame) return false
+                if (isAd(r.url.host)) return true
+                if (r.isRedirect || tab.page.isEmpty()) return false
+                if (r.hasGesture()) { newTab(r.url.toString()); return true }
+                return site(r.url.host) != site(Uri.parse(tab.page).host)
             }
             override fun onPageFinished(v: WebView, u: String) = v.evaluateJavascript(CLEAN, null)
             override fun doUpdateVisitedHistory(v: WebView, u: String, reload: Boolean) {
@@ -105,13 +105,17 @@ class BrowserActivity : Activity() {
             override fun onHideCustomView() = exitFull()
             override fun onCreateWindow(v: WebView, dialog: Boolean, gesture: Boolean, msg: Message): Boolean {
                 if (!gesture) return false
-                val tmp = WebView(this@BrowserActivity)
-                tmp.webViewClient = object : WebViewClient() {
+                val probe = WebView(v.context)
+                probe.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest): Boolean {
-                        route(r.url.toString(), v.url); w.post { w.destroy() }; return true
+                        if (!isAd(r.url.host) && site(r.url.host) == site(Uri.parse(tab.page).host)) newTab(r.url.toString())
+                        else Toast.makeText(this@BrowserActivity, "Popup block kiya", Toast.LENGTH_SHORT).show()
+                        later.post { probe.destroy() }
+                        return true
                     }
                 }
-                (msg.obj as WebView.WebViewTransport).webView = tmp; msg.sendToTarget(); return true
+                (msg.obj as WebView.WebViewTransport).webView = probe; msg.sendToTarget()
+                return true
             }
         }
         web.setDownloadListener { u, ua, cd, mime, _ ->
@@ -123,23 +127,11 @@ class BrowserActivity : Activity() {
         tabs.add(tab); show(tab); web.loadUrl(url)
     }
 
-    private fun empty() = WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    private fun site(h: String?) = h.orEmpty().split('.').takeLast(2).joinToString(".")
     private fun isAd(h: String?): Boolean {
         var host = h ?: return false
-        while ('.' in host) { if (host in ads) return true; host = host.substringAfter('.') }
+        while ('.' in host) { if (host in ads || host in POPUPS) return true; host = host.substringAfter('.') }
         return false
-    }
-
-    /** Same site or search result: new tab. Another site: ask first, so click-hijack popups stay out. */
-    private fun route(url: String, from: String?) {
-        if (!url.startsWith("http")) return
-        val to = Uri.parse(url).host
-        if (isAd(to)) return Toast.makeText(this, "Ad popup block kiya", Toast.LENGTH_SHORT).show()
-        fun site(h: String?) = h?.split('.')?.takeLast(2)
-        val src = from?.let { Uri.parse(it).host }
-        if (site(src) == site(to) || listOf("duckduckgo.", "google.", "bing.").any { src?.contains(it) == true }) return newTab(url)
-        AlertDialog.Builder(this).setTitle("Dusri site kholein?").setMessage(to)
-            .setPositiveButton("Naye tab me") { _, _ -> newTab(url) }.setNegativeButton("Block", null).show()
     }
 
     private fun progress(p: Int) { load.progress = p; load.visibility = if (p < 100) View.VISIBLE else View.INVISIBLE }
@@ -210,9 +202,8 @@ class BrowserActivity : Activity() {
 
     companion object {
         private const val HOME = "https://duckduckgo.com"
-        private const val CLEAN = """(function(){if(window._c)return;window._c=1;
-var s=document.createElement('style');s.textContent='ins.adsbygoogle,[id^="google_ads"],iframe[src*="doubleclick"],ytd-ad-slot-renderer,ytm-promoted-sparkles-web-renderer,.ytp-ad-overlay-container{display:none!important}';document.documentElement.appendChild(s);
-setInterval(function(){if(!/youtube/.test(location.host))return;var a=document.querySelector('.ad-showing video');if(a&&isFinite(a.duration))a.currentTime=a.duration;var b=document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern');if(b)b.click()},500)})()"""
+        private val POPUPS = setOf("popads.net", "popcash.net", "propellerads.com", "adsterra.com", "exoclick.com", "onclickalgo.com", "doubleclick.net", "googlesyndication.com", "highperformanceformat.com", "juicyads.com", "trafficjunky.net", "hilltopads.net", "clickadu.com", "monetag.com")
+        private const val CLEAN = "if(!window.__fdl){window.__fdl=1;var s=document.createElement('style');s.textContent='ins.adsbygoogle,[id^=google_ads],[id^=div-gpt-ad],iframe[src*=doubleclick],ytm-promoted-sparkles-web-renderer,ytm-companion-slot,ytd-ad-slot-renderer,ytm-promoted-video-renderer{display:none!important}';document.documentElement.appendChild(s);setInterval(function(){if(!/youtube/.test(location.host))return;var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click();var v=document.querySelector('.ad-showing video');if(v&&isFinite(v.duration))v.currentTime=v.duration},500)}"
         @Volatile private var ads = emptySet<String>()
     }
 }
@@ -255,6 +246,11 @@ class DownloadsActivity : Activity() {
             list.addView(LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(pill(name, "#FFFDF7") {
+                    if (mime.startsWith("video") || mime.startsWith("audio")) {
+                        if (Party.active && !Party.owner) Party.leave()
+                        PlayerActivity.list = listOf(Q("File", uri, null, "mp4", emptyMap(), false)); PlayerActivity.page = uri
+                        startActivity(Intent(context, PlayerActivity::class.java))
+                    } else
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(uri), mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                         .onFailure { Toast.makeText(context, "File nahi khul payi", Toast.LENGTH_SHORT).show() }
                 }, cell())

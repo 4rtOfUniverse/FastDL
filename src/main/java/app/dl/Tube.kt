@@ -32,7 +32,7 @@ object Tube : Downloader() {
         val s = StreamInfo.getInfo(ServiceList.YouTube, canonical(url))
         val h = mapOf("User-Agent" to UA)
         fun usable(x: Stream) = x.isUrl && x.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && x.format != null
-        val audios = s.audioStreams.filter { usable(it) }.sortedByDescending { it.averageBitrate }
+        val audios = s.audioStreams.filter { usable(it) }.sortedWith(compareByDescending<AudioStream> { it.audioTrackType?.name == "ORIGINAL" }.thenByDescending { it.averageBitrate })
         val out = mutableListOf<Q>()
         val seen = mutableSetOf<Int>()
         (s.videoStreams.map { it to true } + s.videoOnlyStreams.map { it to false })
@@ -43,12 +43,13 @@ object Tube : Downloader() {
                 if (!muxed) {
                     val codec = v.codec ?: ""
                     if (!(ext == "mp4" && codec.startsWith("avc")) && !(ext == "webm" && codec.startsWith("vp"))) return@forEach
-                    val tracks = audios.filter { it.format!!.suffix == if (ext == "mp4") "m4a" else "webm" }
-                        .distinctBy { it.audioTrackId }.sortedByDescending { it.audioTrackType?.name == "ORIGINAL" }.take(if (ext == "mp4") 8 else 1)
-                    audio = tracks.joinToString("\n") { it.content + "\t" + (it.audioLocale?.toLanguageTag() ?: "und") }.ifEmpty { return@forEach }
+                    audio = audios.firstOrNull { it.format!!.suffix == if (ext == "mp4") "m4a" else "webm" }?.content ?: return@forEach
                 }
                 val p = res(v)
-                if (seen.add(p)) out += Q("🎬  ${if (p > 0) "${p}p" else "Video"}  $ext", v.content, audio, ext, h)
+                val tracks = if (muxed) emptyList() else audios.filter { it.format!!.suffix == if (ext == "mp4") "m4a" else "webm" }
+                    .distinctBy { it.audioTrackId ?: "" }.take(9)
+                    .map { (it.audioTrackName ?: it.audioLocale?.displayLanguage ?: "Original") to it.content }
+                if (seen.add(p)) out += Q("🎬  ${if (p > 0) "${p}p" else "Video"}  $ext", v.content, audio, ext, h, tracks = tracks)
             }
         audios.distinctBy { it.format!!.suffix }.forEach { out += Q("🎵  Audio ${it.format!!.suffix}", it.content, null, it.format!!.suffix, h) }
         check(out.isNotEmpty()) { "No streams" }

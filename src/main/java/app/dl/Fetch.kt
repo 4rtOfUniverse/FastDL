@@ -12,8 +12,8 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
 
-class Info(val title: String, val list: List<Q>, val thumb: String, val length: String) { val at = System.currentTimeMillis(); var note = "" }
-class Q(val label: String, val url: String, val audio: String?, val ext: String, val h: Map<String, String>, val save: Boolean = true)
+class Info(val title: String, val list: List<Q>, val thumb: String, val length: String) { val at = System.currentTimeMillis(); var note = ""; var page = "" }
+class Q(val label: String, val url: String, val audio: String?, val ext: String, val h: Map<String, String>, val save: Boolean = true, val tracks: List<Pair<String, String>> = emptyList())
 
 val PAPER = Color.parseColor("#0B0D12")
 fun Context.box(c: String): GradientDrawable {
@@ -89,7 +89,7 @@ object Fetch {
     }
 
     fun run(a: Activity, u: String) {
-        ready(u)?.let { return choose(a, it) }
+        ready(u)?.let { it.page = u; return choose(a, it) }
         val msg = a.text("Link check ho raha hai…", 16f).apply { setPadding(a.dp(24), a.dp(24), a.dp(24), a.dp(24)) }
         var cancelled = false
         val clock = a.text("0s", 13f).apply { gravity = android.view.Gravity.CENTER }
@@ -110,14 +110,14 @@ object Fetch {
                     val name = URLUtil.guessFileName(c.url.toString(), c.getHeaderField("Content-Disposition"), type.substringBefore(';'))
                     c.disconnect()
                     if (code in 200..299 && listOf("text/html", "mpegurl", "dash+xml").none { it in type }) {
-                        ui { wait.dismiss(); choose(a, Info(name.substringBeforeLast('.'), listOf(Q("File: $name", u, null, name.substringAfterLast('.'), h)), "", "")) }
+                        ui { wait.dismiss(); choose(a, Info(name.substringBeforeLast('.'), listOf(Q("File: $name", u, null, name.substringAfterLast('.'), h)), "", "").also { it.page = u }) }
                         return@thread
                     }
                 }
                 ui { msg.text = "Video ki qualities nikal rahe hain…\nPehli baar thoda time lagta hai" }
                 val start = System.currentTimeMillis()
                 val res = load(a.applicationContext, u).get()
-                ui { wait.dismiss(); choose(a, res) }
+                ui { res.page = u; wait.dismiss(); choose(a, res) }
             } catch (e: Exception) {
                 Log.e("FastDL", u, e)
                 val why = (e.cause ?: e).message?.substringAfter("ERROR:")?.take(600) ?: e.toString()
@@ -140,7 +140,7 @@ object Fetch {
         val a = j.optJSONArray("formats")
         val all = if (a == null) listOf(j) else (0 until a.length()).map { a.getJSONObject(it) }
         val ok = all.filter { it.s("url").startsWith("http") && it.s("protocol") in listOf("", "http", "https") && it.s("ext") != "mhtml" }
-        val audios = ok.filter { it.s("vcodec") == "none" && it.s("acodec") != "none" }.sortedByDescending { it.optDouble("abr", 0.0) }
+        val audios = ok.filter { it.s("vcodec") == "none" && it.s("acodec") != "none" }.sortedWith(compareByDescending<JSONObject> { it.optInt("language_preference") }.thenByDescending { it.optDouble("abr", 0.0) })
         val out = mutableListOf<Q>()
         val seen = mutableSetOf<Int>()
         ok.filter { it.s("vcodec") != "none" }.sortedByDescending { it.optInt("height") * 10 + if (it.s("acodec") != "none") 1 else 0 }.forEach { f ->
@@ -149,17 +149,25 @@ object Fetch {
             var extra = 0L
             if (f.s("acodec") == "none") {
                 if (!(ext == "mp4" && v.startsWith("avc")) && !(ext == "webm" && v.startsWith("vp"))) return@forEach
-                val tracks = audios.filter { it.s("ext") == if (ext == "mp4") "m4a" else "webm" }.distinctBy { it.s("language") }
-                    .sortedByDescending { it.optInt("language_preference", -1) }.take(if (ext == "mp4") 8 else 1)
-                if (tracks.isEmpty()) return@forEach
-                audio = tracks.joinToString("\n") { it.s("url") + "\t" + it.s("language").ifEmpty { "und" } }; extra = tracks.sumOf { it.bytes() }
+                val track = audios.firstOrNull { it.s("ext") == if (ext == "mp4") "m4a" else "webm" } ?: return@forEach
+                audio = track.s("url"); extra = track.bytes()
             }
-            if (seen.add(height)) out += Q("🎬  ${if (height > 0) "${height}p" else "Video"}  $ext${mb(if (f.bytes() > 0) f.bytes() + extra else 0)}", f.s("url"), audio, ext, f.h())
+            if (seen.add(height)) out += Q("🎬  ${if (height > 0) "${height}p" else "Video"}  $ext${mb(if (f.bytes() > 0) f.bytes() + extra else 0)}", f.s("url"), audio, ext, f.h(), tracks = if (audio == null) emptyList() else audios.filter { it.s("ext") == (if (ext == "mp4") "m4a" else "webm") && it.s("language").isNotEmpty() }.distinctBy { it.s("language") }.take(9).map { it.s("language") to it.s("url") })
         }
         all.firstOrNull { it.s("protocol").startsWith("m3u8") && it.s("manifest_url").isNotEmpty() }
             ?.let { out += Q("🎬  Stream (saari quality)", it.s("manifest_url"), null, "m3u8", it.h()) }
         audios.distinctBy { it.s("ext") }.forEach { out += Q("🎵  Audio ${it.s("ext")}${mb(it.bytes())}", it.s("url"), null, it.s("ext"), it.h()) }
         return Info(title, out, j.s("thumbnail"), j.s("duration_string"))
+    }
+
+    private fun pickAudio(a: Activity, title: String, q: Q) {
+        val on = BooleanArray(q.tracks.size) { it == 0 }
+        AlertDialog.Builder(a).setTitle("Video me kaunse audio rakhne hain?")
+            .setMultiChoiceItems(q.tracks.map { it.first }.toTypedArray(), on) { _, i, x -> on[i] = x }
+            .setPositiveButton("Download") { _, _ ->
+                val pick = q.tracks.filterIndexed { i, _ -> on[i] }.ifEmpty { q.tracks.take(1) }
+                Engine.download(a, "$title.mp4", q.url, q.h, pick.joinToString("\n") { "${it.first}\t${it.second}" })
+            }.show()
     }
 
     fun choose(a: Activity, info: Info) {
@@ -188,7 +196,7 @@ object Fetch {
             val color = when { audio -> "#15803D"; height == null -> "#475569"; height >= 1080 -> "#C2410C"; height >= 720 -> "#6D28D9"; else -> "#0F766E" }
             val known = q.label.substringAfter("•  ", "").ifEmpty {
                 val v = clen(q.url)
-                if (v != null && (q.audio == null || q.audio.lines().all { clen(it.substringBefore('\t')) != null })) size(v + (q.audio?.lines()?.sumOf { clen(it.substringBefore('\t')) ?: 0L } ?: 0L)) else ""
+                if (v != null && (q.audio == null || clen(q.audio) != null)) size(v + (clen(q.audio) ?: 0)) else ""
             }
             val detail = a.text(known.ifEmpty { if (q.ext == "m3u8") "Stream" else "Size nikal rahe hain…" }, 13f)
             if (known.isEmpty() && q.ext != "m3u8") unknown.add(q to detail)
@@ -203,8 +211,9 @@ object Fetch {
                     orientation = LinearLayout.VERTICAL; setPadding(a.dp(12), 0, a.dp(4), 0)
                     addView(a.text(q.ext.uppercase() + if (audio) " audio" else "", 15f, true)); addView(detail)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(a.pill("Play", "#FFFDF7") { PlayerActivity.list = info.list; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) })
-                if (q.save) addView(a.pill("Get", "#FFD6A5") { sheet.dismiss(); if (q.ext == "m3u8") Hls.pick(a, info.title, q) else Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) },
+                addView(a.pill("Play", "#FFFDF7") { if (Party.active && !Party.owner) Toast.makeText(a, "Room me video sirf owner badal sakta hai", Toast.LENGTH_SHORT).show()
+                    else { PlayerActivity.list = info.list; PlayerActivity.page = info.page.ifEmpty { q.url }; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) } })
+                if (q.save) addView(a.pill("Get", "#FFD6A5") { sheet.dismiss(); if (q.ext == "m3u8") Hls.pick(a, info.title, q) else if (q.tracks.size > 1 && q.ext == "mp4" && android.os.Build.VERSION.SDK_INT >= 26) pickAudio(a, info.title, q) else Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) },
                     LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(6) })
             }
             page.addView(row, a.gap()); row.rise(i)
@@ -215,7 +224,7 @@ object Fetch {
             }
             unknown.forEach { (q, view) ->
                 val text = runCatching {
-                    val v = total(q.url, q.h); val s = q.audio?.lines()?.sumOf { total(it.substringBefore('\t'), q.h) } ?: 0L
+                    val v = total(q.url, q.h); val s = q.audio?.let { total(it, q.h) } ?: 0L
                     if (v > 0 && s >= 0) size(v + s) else "Size pata nahi"
                 }.getOrDefault("Size pata nahi")
                 a.runOnUiThread { view.text = text }

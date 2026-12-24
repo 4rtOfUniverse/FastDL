@@ -114,15 +114,11 @@ object Engine {
         return androidx.core.content.FileProvider.getUriForFile(c, "${c.packageName}.files", f)
     }
 
-    private fun mux(video: File, audios: List<File>, langs: List<String>, out: File, webm: Boolean) {
+    private fun mux(video: File, audios: List<Pair<String, File>>, out: File, webm: Boolean) {
         val m = MediaMuxer(out.path, if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val src = (listOf(video) + audios).map { f -> MediaExtractor().apply { setDataSource(f.path); selectTrack(0) } }
+        val src = (listOf(video) + audios.map { it.second }).map { f -> MediaExtractor().apply { setDataSource(f.path); selectTrack(0) } }
         try {
-            val ids = src.mapIndexed { k, x ->
-                val format = x.getTrackFormat(0)
-                if (k > 0) runCatching { format.setString(MediaFormat.KEY_LANGUAGE, java.util.Locale.forLanguageTag(langs[k - 1]).isO3Language) }
-                m.addTrack(format)
-            }
+            val ids = src.mapIndexed { k, x -> m.addTrack(x.getTrackFormat(0).also { if (k > 0 && audios[k - 1].first.isNotEmpty()) it.setString(MediaFormat.KEY_LANGUAGE, audios[k - 1].first.take(3).lowercase()) }) }
             m.start()
             val buf = ByteBuffer.allocate(8 shl 20)
             val info = MediaCodec.BufferInfo()
@@ -151,7 +147,7 @@ object Engine {
         tasks.filter { it.state != "Complete" }.forEach { t ->
             a.put(JSONObject().put("id", t.id).put("name", t.name).put("url", t.url).put("audio", t.audio ?: "")
                 .put("h", JSONObject(t.h)).put("done", t.done.get()).put("total", t.total)
-                .also { j -> t.chunks.forEachIndexed { p, c -> j.put("c$p", JSONArray(c.toList())) } })
+                .put("c", JSONArray(t.chunks.map { JSONArray(it.toList()) })))
         }
         c.getSharedPreferences("tasks", Context.MODE_PRIVATE).edit().putString("list", a.toString()).apply()
     }
@@ -164,12 +160,12 @@ object Engine {
             val t = Task(j.getString("name"), j.getString("url"), h.keys().asSequence().associateWith { h.getString(it) },
                 j.getString("audio").ifEmpty { null }, {}, j.getLong("id"))
             t.done.set(j.getLong("done")); t.total = j.getLong("total"); t.state = "Paused"
-            for (p in 0..9) j.optJSONArray("c$p")?.let { x -> for (k in 0 until x.length()) t.chunks[p].add(x.getLong(k)) }
+            j.optJSONArray("c")?.let { c -> for (p in 0 until c.length()) c.getJSONArray(p).let { x -> for (k in 0 until x.length()) t.chunks[p].add(x.getLong(k)) } }
             tasks.add(t)
         }
     }
 
-    fun tmp(c: Context, t: Task) = List(12) { File(c.filesDir, "${t.id}.$it") } + List(10) { File(c.filesDir, "${t.id}.$it.d") }
+    fun tmp(c: Context, t: Task) = List(11) { File(c.filesDir, "${t.id}.$it") } + List(10) { File(c.filesDir, "${t.id}.$it.d") }
 
     fun run(app: Context, t: Task) {
         if (t.running) return
@@ -196,10 +192,10 @@ object Engine {
             try {
                 fetch(t, t.url, f[0], 0)
                 var result = f[0]
-                t.audio?.lines()?.let { a ->
-                    a.forEachIndexed { i, l -> fetch(t, l.substringBefore('\t'), f[i + 1], i + 1) }
+                if (t.audio != null) {
+                    val tracks = t.audio.split('\n').mapIndexed { n, x -> fetch(t, x.substringAfter('\t'), f[n + 1], n + 1); x.substringBefore('\t', "") to f[n + 1] }
                     t.state = "Merging"
-                    mux(f[0], a.indices.map { f[it + 1] }, a.map { it.substringAfter('\t', "und") }, f[11], t.name.endsWith(".webm")); result = f[11]
+                    mux(f[0], tracks, f[10], t.name.endsWith(".webm")); result = f[10]
                 }
                 val mime = if (t.name.endsWith(".apk")) "application/vnd.android.package-archive"
                     else if (t.name.endsWith(".ts")) "video/mp2t" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
