@@ -33,6 +33,17 @@ class MainActivity : Activity() {
                 addView(tile("Downloads", "Progress aur history", R.drawable.ic_down, "#CAFFBF") { startActivity(Intent(context, DownloadsActivity::class.java)) }, cell())
             }, gap())
         }
+        page.addView(card("Watch party", "Dosto ke saath movie, synced", "#CAFFBF") {
+            val code = input("Room code (join ke liye)")
+            fun open(room: String, host: Boolean, url: String) = startActivity(Intent(this, PlayerActivity::class.java).putExtra("room", room).putExtra("host", host).putExtra("link", url))
+            AlertDialog.Builder(this).setTitle("Watch party").setView(code)
+                .setPositiveButton("Join") { _, _ -> code.text.toString().trim().uppercase().let { if (it.length == 8) open(it, false, "") else Toast.makeText(this, "8 letter ka code daalo", Toast.LENGTH_SHORT).show() } }
+                .setNeutralButton("Room banao") { _, _ ->
+                    val u = Regex("https?://\\S+").find(link.text)?.value
+                    if (u == null) link.error = "Pehle movie ka link yahan daalo"
+                    else open((1..8).map { "ABCDEFGHJKMNPQRSTUVWXYZ23456789".random() }.joinToString(""), true, u)
+                }.show()
+        })
         for (i in 0 until page.childCount) page.getChildAt(i).rise(i)
         setContentView(ScrollView(this).apply { addView(page); setBackgroundColor(PAPER); fitsSystemWindows = true })
         intent.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> Regex("https?://\\S+").find(t)?.let { link.setText(it.value); Fetch.run(this, it.value) } }

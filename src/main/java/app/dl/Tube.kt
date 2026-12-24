@@ -43,7 +43,9 @@ object Tube : Downloader() {
                 if (!muxed) {
                     val codec = v.codec ?: ""
                     if (!(ext == "mp4" && codec.startsWith("avc")) && !(ext == "webm" && codec.startsWith("vp"))) return@forEach
-                    audio = audios.firstOrNull { it.format!!.suffix == if (ext == "mp4") "m4a" else "webm" }?.content ?: return@forEach
+                    val tracks = audios.filter { it.format!!.suffix == if (ext == "mp4") "m4a" else "webm" }
+                        .distinctBy { it.audioTrackId }.sortedByDescending { it.audioTrackType?.name == "ORIGINAL" }.take(if (ext == "mp4") 8 else 1)
+                    audio = tracks.joinToString("\n") { it.content + "\t" + (it.audioLocale?.toLanguageTag() ?: "und") }.ifEmpty { return@forEach }
                 }
                 val p = res(v)
                 if (seen.add(p)) out += Q("🎬  ${if (p > 0) "${p}p" else "Video"}  $ext", v.content, audio, ext, h)

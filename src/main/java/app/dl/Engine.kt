@@ -114,11 +114,15 @@ object Engine {
         return androidx.core.content.FileProvider.getUriForFile(c, "${c.packageName}.files", f)
     }
 
-    private fun mux(video: File, audio: File, out: File, webm: Boolean) {
+    private fun mux(video: File, audios: List<File>, langs: List<String>, out: File, webm: Boolean) {
         val m = MediaMuxer(out.path, if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val src = listOf(video, audio).map { f -> MediaExtractor().apply { setDataSource(f.path); selectTrack(0) } }
+        val src = (listOf(video) + audios).map { f -> MediaExtractor().apply { setDataSource(f.path); selectTrack(0) } }
         try {
-            val ids = src.map { m.addTrack(it.getTrackFormat(0)) }
+            val ids = src.mapIndexed { k, x ->
+                val format = x.getTrackFormat(0)
+                if (k > 0) runCatching { format.setString(MediaFormat.KEY_LANGUAGE, java.util.Locale.forLanguageTag(langs[k - 1]).isO3Language) }
+                m.addTrack(format)
+            }
             m.start()
             val buf = ByteBuffer.allocate(8 shl 20)
             val info = MediaCodec.BufferInfo()
@@ -147,7 +151,7 @@ object Engine {
         tasks.filter { it.state != "Complete" }.forEach { t ->
             a.put(JSONObject().put("id", t.id).put("name", t.name).put("url", t.url).put("audio", t.audio ?: "")
                 .put("h", JSONObject(t.h)).put("done", t.done.get()).put("total", t.total)
-                .put("c0", JSONArray(t.chunks[0].toList())).put("c1", JSONArray(t.chunks[1].toList())))
+                .also { j -> t.chunks.forEachIndexed { p, c -> j.put("c$p", JSONArray(c.toList())) } })
         }
         c.getSharedPreferences("tasks", Context.MODE_PRIVATE).edit().putString("list", a.toString()).apply()
     }
@@ -160,12 +164,12 @@ object Engine {
             val t = Task(j.getString("name"), j.getString("url"), h.keys().asSequence().associateWith { h.getString(it) },
                 j.getString("audio").ifEmpty { null }, {}, j.getLong("id"))
             t.done.set(j.getLong("done")); t.total = j.getLong("total"); t.state = "Paused"
-            for (p in 0..1) j.getJSONArray("c$p").let { x -> for (k in 0 until x.length()) t.chunks[p].add(x.getLong(k)) }
+            for (p in 0..9) j.optJSONArray("c$p")?.let { x -> for (k in 0 until x.length()) t.chunks[p].add(x.getLong(k)) }
             tasks.add(t)
         }
     }
 
-    fun tmp(c: Context, t: Task) = List(3) { File(c.filesDir, "${t.id}.$it") } + List(2) { File(c.filesDir, "${t.id}.$it.d") }
+    fun tmp(c: Context, t: Task) = List(12) { File(c.filesDir, "${t.id}.$it") } + List(10) { File(c.filesDir, "${t.id}.$it.d") }
 
     fun run(app: Context, t: Task) {
         if (t.running) return
@@ -192,9 +196,10 @@ object Engine {
             try {
                 fetch(t, t.url, f[0], 0)
                 var result = f[0]
-                if (t.audio != null) {
-                    fetch(t, t.audio, f[1], 1); t.state = "Merging"
-                    mux(f[0], f[1], f[2], t.name.endsWith(".webm")); result = f[2]
+                t.audio?.lines()?.let { a ->
+                    a.forEachIndexed { i, l -> fetch(t, l.substringBefore('\t'), f[i + 1], i + 1) }
+                    t.state = "Merging"
+                    mux(f[0], a.indices.map { f[it + 1] }, a.map { it.substringAfter('\t', "und") }, f[11], t.name.endsWith(".webm")); result = f[11]
                 }
                 val mime = if (t.name.endsWith(".apk")) "application/vnd.android.package-archive"
                     else if (t.name.endsWith(".ts")) "video/mp2t" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
@@ -219,7 +224,7 @@ object Engine {
 class Task(val name: String, val url: String, val h: Map<String, String>, val audio: String?, val onSaved: (Uri) -> Unit, val id: Long = System.currentTimeMillis()) {
     @Volatile var save: () -> Unit = {}
     val done = AtomicLong()
-    val chunks = List(2) { ConcurrentHashMap.newKeySet<Long>() }
+    val chunks = List(10) { ConcurrentHashMap.newKeySet<Long>() }
     @Volatile var total = 0L
     @Volatile var state = "Downloading"
     @Volatile var stop = false

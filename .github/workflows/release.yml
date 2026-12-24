@@ -17,6 +17,7 @@ jobs:
           echo "$KEY" | base64 -d > release.jks
           mkdir -p src/main/assets
           curl -fsSL https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts -o src/main/assets/hosts
+          curl -fsSL https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/popupads-onlydomains.txt | grep -v '^#' | sed 's/^/0.0.0.0 /' >> src/main/assets/hosts
       - run: gradle assembleRelease
         env: { KS_PASS: "${{ secrets.KS_PASS }}" }
       - run: gh release create "v$GITHUB_RUN_NUMBER" build/outputs/apk/release/*.apk --generate-notes

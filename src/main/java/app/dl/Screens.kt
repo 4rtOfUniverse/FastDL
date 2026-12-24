@@ -72,21 +72,26 @@ class BrowserActivity : Activity() {
     }
 
     private fun newTab(url: String) {
-        if (tabs.size >= 8) return Toast.makeText(this, "8 tabs ki limit hai", Toast.LENGTH_SHORT).show()
+        if (tabs.size >= 20) tabs.first { it !== cur }.let { tabs.remove(it); it.web.destroy() }
         val web = WebView(this)
         val tab = Tab(web)
         web.settings.javaScriptEnabled = true; web.settings.domStorageEnabled = true
+        web.settings.setSupportMultipleWindows(true)
+        android.webkit.ServiceWorkerController.getInstance().setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() {
+            override fun shouldInterceptRequest(r: WebResourceRequest) = if (isAd(r.url.host)) empty() else null
+        })
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
-                var host = r.url.host ?: return null
-                while ('.' in host) {
-                    if (host in ads) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                    host = host.substringAfter('.')
-                }
+                if (isAd(r.url.host)) return empty()
                 sniff(tab, r)
                 return null
             }
-            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = r.url.scheme?.startsWith("http") != true
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                if (r.url.scheme?.startsWith("http") != true || isAd(r.url.host)) return true
+                if (!r.isForMainFrame || !r.hasGesture() || r.isRedirect) return false
+                route(r.url.toString(), v.url); return true
+            }
+            override fun onPageFinished(v: WebView, u: String) = v.evaluateJavascript(CLEAN, null)
             override fun doUpdateVisitedHistory(v: WebView, u: String, reload: Boolean) {
                 if (u != tab.page) { tab.page = u; tab.found.clear(); if (tab === cur) refresh() }
             }
@@ -98,6 +103,16 @@ class BrowserActivity : Activity() {
                 (window.decorView as FrameLayout).addView(view, FrameLayout.LayoutParams(-1, -1))
             }
             override fun onHideCustomView() = exitFull()
+            override fun onCreateWindow(v: WebView, dialog: Boolean, gesture: Boolean, msg: Message): Boolean {
+                if (!gesture) return false
+                val tmp = WebView(this@BrowserActivity)
+                tmp.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest): Boolean {
+                        route(r.url.toString(), v.url); w.post { w.destroy() }; return true
+                    }
+                }
+                (msg.obj as WebView.WebViewTransport).webView = tmp; msg.sendToTarget(); return true
+            }
         }
         web.setDownloadListener { u, ua, cd, mime, _ ->
             if (!u.startsWith("http")) return@setDownloadListener
@@ -106,6 +121,25 @@ class BrowserActivity : Activity() {
             AlertDialog.Builder(this).setTitle(name).setPositiveButton("Download") { _, _ -> Engine.download(this, name, u, h) }.setNegativeButton("Cancel", null).show()
         }
         tabs.add(tab); show(tab); web.loadUrl(url)
+    }
+
+    private fun empty() = WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    private fun isAd(h: String?): Boolean {
+        var host = h ?: return false
+        while ('.' in host) { if (host in ads) return true; host = host.substringAfter('.') }
+        return false
+    }
+
+    /** Same site or search result: new tab. Another site: ask first, so click-hijack popups stay out. */
+    private fun route(url: String, from: String?) {
+        if (!url.startsWith("http")) return
+        val to = Uri.parse(url).host
+        if (isAd(to)) return Toast.makeText(this, "Ad popup block kiya", Toast.LENGTH_SHORT).show()
+        fun site(h: String?) = h?.split('.')?.takeLast(2)
+        val src = from?.let { Uri.parse(it).host }
+        if (site(src) == site(to) || listOf("duckduckgo.", "google.", "bing.").any { src?.contains(it) == true }) return newTab(url)
+        AlertDialog.Builder(this).setTitle("Dusri site kholein?").setMessage(to)
+            .setPositiveButton("Naye tab me") { _, _ -> newTab(url) }.setNegativeButton("Block", null).show()
     }
 
     private fun progress(p: Int) { load.progress = p; load.visibility = if (p < 100) View.VISIBLE else View.INVISIBLE }
@@ -176,6 +210,9 @@ class BrowserActivity : Activity() {
 
     companion object {
         private const val HOME = "https://duckduckgo.com"
+        private const val CLEAN = """(function(){if(window._c)return;window._c=1;
+var s=document.createElement('style');s.textContent='ins.adsbygoogle,[id^="google_ads"],iframe[src*="doubleclick"],ytd-ad-slot-renderer,ytm-promoted-sparkles-web-renderer,.ytp-ad-overlay-container{display:none!important}';document.documentElement.appendChild(s);
+setInterval(function(){if(!/youtube/.test(location.host))return;var a=document.querySelector('.ad-showing video');if(a&&isFinite(a.duration))a.currentTime=a.duration;var b=document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern');if(b)b.click()},500)})()"""
         @Volatile private var ads = emptySet<String>()
     }
 }

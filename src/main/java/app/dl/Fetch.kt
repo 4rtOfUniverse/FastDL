@@ -149,8 +149,10 @@ object Fetch {
             var extra = 0L
             if (f.s("acodec") == "none") {
                 if (!(ext == "mp4" && v.startsWith("avc")) && !(ext == "webm" && v.startsWith("vp"))) return@forEach
-                val track = audios.firstOrNull { it.s("ext") == if (ext == "mp4") "m4a" else "webm" } ?: return@forEach
-                audio = track.s("url"); extra = track.bytes()
+                val tracks = audios.filter { it.s("ext") == if (ext == "mp4") "m4a" else "webm" }.distinctBy { it.s("language") }
+                    .sortedByDescending { it.optInt("language_preference", -1) }.take(if (ext == "mp4") 8 else 1)
+                if (tracks.isEmpty()) return@forEach
+                audio = tracks.joinToString("\n") { it.s("url") + "\t" + it.s("language").ifEmpty { "und" } }; extra = tracks.sumOf { it.bytes() }
             }
             if (seen.add(height)) out += Q("🎬  ${if (height > 0) "${height}p" else "Video"}  $ext${mb(if (f.bytes() > 0) f.bytes() + extra else 0)}", f.s("url"), audio, ext, f.h())
         }
@@ -186,7 +188,7 @@ object Fetch {
             val color = when { audio -> "#15803D"; height == null -> "#475569"; height >= 1080 -> "#C2410C"; height >= 720 -> "#6D28D9"; else -> "#0F766E" }
             val known = q.label.substringAfter("•  ", "").ifEmpty {
                 val v = clen(q.url)
-                if (v != null && (q.audio == null || clen(q.audio) != null)) size(v + (clen(q.audio) ?: 0)) else ""
+                if (v != null && (q.audio == null || q.audio.lines().all { clen(it.substringBefore('\t')) != null })) size(v + (q.audio?.lines()?.sumOf { clen(it.substringBefore('\t')) ?: 0L } ?: 0L)) else ""
             }
             val detail = a.text(known.ifEmpty { if (q.ext == "m3u8") "Stream" else "Size nikal rahe hain…" }, 13f)
             if (known.isEmpty() && q.ext != "m3u8") unknown.add(q to detail)
@@ -213,7 +215,7 @@ object Fetch {
             }
             unknown.forEach { (q, view) ->
                 val text = runCatching {
-                    val v = total(q.url, q.h); val s = q.audio?.let { total(it, q.h) } ?: 0L
+                    val v = total(q.url, q.h); val s = q.audio?.lines()?.sumOf { total(it.substringBefore('\t'), q.h) } ?: 0L
                     if (v > 0 && s >= 0) size(v + s) else "Size pata nahi"
                 }.getOrDefault("Size pata nahi")
                 a.runOnUiThread { view.text = text }

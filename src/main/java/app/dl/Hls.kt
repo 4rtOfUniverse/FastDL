@@ -22,8 +22,9 @@ object Hls {
             val l = lines[i]
             val next = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") } ?: return@mapNotNull null
             val size = attr(l, "RESOLUTION")?.substringAfter('x')?.toIntOrNull() ?: ((attr(l, "BANDWIDTH")?.toIntOrNull() ?: 0) / 1000)
-            val group = audio.filter { attr(it, "GROUP-ID") == attr(l, "AUDIO") }.sortedByDescending { attr(it, "DEFAULT") == "YES" }.firstOrNull()
-            Triple(size, abs(url, next), group?.let { abs(url, attr(it, "URI")!!) })
+            val group = audio.filter { attr(it, "GROUP-ID") == attr(l, "AUDIO") }.sortedByDescending { attr(it, "DEFAULT") == "YES" }.take(8)
+                .joinToString("\n") { abs(url, attr(it, "URI")!!) + "#hls\t" + (attr(it, "LANGUAGE") ?: attr(it, "NAME") ?: "und") }.ifEmpty { null }
+            Triple(size, abs(url, next), group)
         }.sortedByDescending { it.first }.distinctBy { it.first }
     }
 
@@ -35,7 +36,7 @@ object Hls {
                     val v = list[i]
                     thread {
                         val mp4 = v.third != null || runCatching { "#EXT-X-MAP" in String(get(v.second, q.h)) }.getOrDefault(false)
-                        a.runOnUiThread { Engine.download(a, "$title-${v.first}.${if (mp4) "mp4" else "ts"}", v.second + "#hls", q.h, v.third?.plus("#hls")) }
+                        a.runOnUiThread { Engine.download(a, "$title-${v.first}.${if (mp4) "mp4" else "ts"}", v.second + "#hls", q.h, v.third) }
                     }
                 }.show()
             }
