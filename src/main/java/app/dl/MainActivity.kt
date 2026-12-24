@@ -8,7 +8,7 @@ import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     override fun onCreate(s: Bundle?) {
-        setTheme(android.R.style.Theme_Material_NoActionBar)
+        setTheme(R.style.App)
         super.onCreate(s)
         requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS", "android.permission.WRITE_EXTERNAL_STORAGE"), 1)
         Fetch.warm(applicationContext)
@@ -33,6 +33,10 @@ class MainActivity : Activity() {
                 addView(tile("Downloads", "Progress aur history", R.drawable.ic_down, "#CAFFBF") { startActivity(Intent(context, DownloadsActivity::class.java)) }, cell())
             }, gap())
         }
+        page.addView(pill("Link bina download chalao", "#BDE0FE") {
+            val u = Regex("https?://\\S+").find(link.text)?.value
+            if (u == null) link.error = "Pehle link paste karo" else streamLink(u)
+        }, gap())
         page.addView(pill("Watch party", "#FFD6A5") { partyMenu() }, gap())
         page.addView(pill("Phone ki video chalao", "#FFFDF7") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*"), 7)

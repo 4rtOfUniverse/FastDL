@@ -122,7 +122,8 @@ class BrowserActivity : Activity() {
             if (!u.startsWith("http")) return@setDownloadListener
             val name = URLUtil.guessFileName(u, cd, mime)
             val h = buildMap { put("User-Agent", ua); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
-            AlertDialog.Builder(this).setTitle(name).setPositiveButton("Download") { _, _ -> Engine.download(this, name, u, h) }.setNegativeButton("Cancel", null).show()
+            AlertDialog.Builder(this).setTitle(name).setPositiveButton("Download") { _, _ -> Engine.download(this, name, u, h) }
+                .setNeutralButton("Play") { _, _ -> streamLink(u, h) }.setNegativeButton("Cancel", null).show()
         }
         tabs.add(tab); show(tab); web.loadUrl(url)
     }

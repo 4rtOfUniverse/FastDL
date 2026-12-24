@@ -25,7 +25,8 @@ class PlayerActivity : Activity() {
 
     private fun source(q: Q): MediaSource {
         val f = DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, DefaultHttpDataSource.Factory().setDefaultRequestProperties(q.h).setAllowCrossProtocolRedirects(true)))
-        val v = f.createMediaSource(MediaItem.fromUri(q.url))
+        val type = when (q.ext) { "m3u8" -> MimeTypes.APPLICATION_M3U8; "mpd" -> MimeTypes.APPLICATION_MPD; else -> null }
+        val v = f.createMediaSource(MediaItem.Builder().setUri(q.url).setMimeType(type).build())
         val a = if (q.audio == null) null else audio ?: q.audio.substringBefore('\n').substringAfter('\t')
         return if (a == null) v else MergingMediaSource(v, f.createMediaSource(MediaItem.fromUri(a)))
     }
@@ -62,9 +63,11 @@ class PlayerActivity : Activity() {
         if (loading == link) return
         loading = link; toast("Room ka video load ho raha hai…")
         Thread {
-            val direct = "/fdl/" in link || Regex("\\.(mp4|mkv|webm|m3u8|mpd)(\\?|$)").containsMatchIn(link)
-            val info = (if (direct) null else runCatching { Fetch.load(applicationContext, link).get() }.getOrNull())
-                ?: Info("video", listOf(Q("Stream", link, null, if (".m3u8" in link) "m3u8" else "mp4", emptyMap())), "", "")
+            val file = if ("/fdl/" in link) Q("File", link, null, "mp4", emptyMap(), false)
+                else if (listOf("youtu", "instagram.", "facebook.").any { it in link }) null else directQ(link, emptyMap())
+            val info = file?.let { Info("video", listOf(it), "", "") }
+                ?: runCatching { Fetch.load(applicationContext, link).get() }.getOrNull()
+                ?: Info("video", listOf(Q("Stream", link, null, "mp4", emptyMap())), "", "")
             runOnUiThread { if (!isDestroyed && loading == link) { list = info.list; page = link; audio = null; play(0, Party.last?.optLong("pos") ?: 0) } }
         }.start()
     }
