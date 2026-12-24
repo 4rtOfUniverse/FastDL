@@ -30,6 +30,7 @@ object Engine {
     val tasks = CopyOnWriteArrayList<Task>()
 
     private fun fetch(t: Task, url: String, out: File, part: Int) {
+        if (url.endsWith("#hls")) return Hls.fetch(t, url, out)
         val probe = open(url, t.h, "bytes=0-0")
         val total = if (probe.responseCode == 206) probe.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: -1L else -1L
         probe.disconnect()
@@ -164,7 +165,7 @@ object Engine {
         }
     }
 
-    fun tmp(c: Context, t: Task) = List(3) { File(c.filesDir, "${t.id}.$it") }
+    fun tmp(c: Context, t: Task) = List(3) { File(c.filesDir, "${t.id}.$it") } + List(2) { File(c.filesDir, "${t.id}.$it.d") }
 
     fun run(app: Context, t: Task) {
         if (t.running) return
@@ -196,19 +197,19 @@ object Engine {
                     mux(f[0], f[1], f[2], t.name.endsWith(".webm")); result = f[2]
                 }
                 val mime = if (t.name.endsWith(".apk")) "application/vnd.android.package-archive"
-                    else MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
+                    else if (t.name.endsWith(".ts")) "video/mp2t" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
                 val uri = save(app, result, t.name, mime)
                 t.uri = uri; t.mime = mime
                 synchronized(this) {
                     val p = app.getSharedPreferences("history", Context.MODE_PRIVATE)
                     p.edit().putString("list", (listOf("${t.name}\t$uri\t$mime") + p.getString("list", "")!!.lines().filter { it.isNotEmpty() }).take(100).joinToString("\n")).apply()
                 }
-                t.state = "Complete"; f.forEach { it.delete() }; t.onSaved(uri)
+                t.state = "Complete"; f.forEach { it.deleteRecursively() }; t.onSaved(uri)
             } catch (e: Exception) {
                 t.state = if (t.stop) "Paused" else "Failed: ${e.cause?.message ?: e.message}"
             } finally {
                 t.running = false; ticker.interrupt(); ticker.join(); note(t.state)
-                if (t.cancelled) f.forEach { it.delete() }
+                if (t.cancelled) f.forEach { it.deleteRecursively() }
                 store(app); active.decrementAndGet(); start(app, service)
             }
         }

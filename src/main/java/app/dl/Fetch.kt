@@ -14,21 +14,26 @@ import kotlin.concurrent.thread
 class Info(val title: String, val list: List<Q>, val thumb: String, val length: String) { val at = System.currentTimeMillis(); var note = "" }
 class Q(val label: String, val url: String, val audio: String?, val ext: String, val h: Map<String, String>, val save: Boolean = true)
 
-val PAPER = Color.parseColor("#F1EBDD")
-fun Context.box(c: String) = GradientDrawable().apply { setColor(Color.parseColor(c)); cornerRadius = 20 * resources.displayMetrics.density; setStroke(3, Color.WHITE) }
+val PAPER = Color.parseColor("#060A16")
+fun Context.box(c: String) = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#17213F"), Color.parseColor("#0C1226"))).apply {
+    val d = resources.displayMetrics.density
+    cornerRadii = floatArrayOf(22f, 22f, 6f, 6f, 22f, 22f, 6f, 6f).map { it * d }.toFloatArray()
+    setStroke((1.5f * d).toInt(), Color.parseColor(when (c) { "#FFD6A5" -> "#FF3DF2"; "#FFADAD" -> "#FF4D6D"; "#CAFFBF" -> "#3DFFA2"; "#BDE0FE" -> "#8B7BFF"; else -> "#22E6FF" }))
+}
 fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-fun Context.text(t: String, size: Float, bold: Boolean = false) = TextView(this).apply { text = t; textSize = size; setTextColor(Color.parseColor("#2B2B2B")); if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD }
+fun Context.text(t: String, size: Float, bold: Boolean = false) = TextView(this).apply { text = t; textSize = size; setTextColor(Color.parseColor("#E6F6FF")); if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD }
 fun Context.column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
 fun Context.gap() = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
-fun Context.input(h: String) = EditText(this).apply { hint = h; setSingleLine(); background = box("#FFFDF7"); setTextColor(Color.BLACK); setHintTextColor(Color.GRAY); setPadding(dp(16), dp(16), dp(16), dp(16)); layoutParams = gap() }
+fun Context.input(h: String) = EditText(this).apply { hint = h; setSingleLine(); background = box("#FFFDF7"); setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#6F86B5")); setPadding(dp(16), dp(16), dp(16), dp(16)); layoutParams = gap() }
 fun Context.card(title: String, sub: String, color: String, go: () -> Unit) = column().apply {
     background = box(color); elevation = dp(4).toFloat(); layoutParams = gap()
     addView(text(title, 19f, true)); if (sub.isNotEmpty()) addView(text(sub, 13f))
-    setOnClickListener { go() }
+    setOnClickListener { v -> v.animate().scaleX(.95f).scaleY(.95f).setDuration(70).withEndAction { v.animate().scaleX(1f).scaleY(1f).start(); go() }.start() }
 }
 
 object Fetch {
     private var ready = false
+    @Volatile private var lastWhy = ""
     private var updated = false
     private val jobs = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.FutureTask<Info>>()
     fun isVideo(u: String) = Regex("youtube\\.com/(watch|shorts/)|youtu\\.be/|instagram\\.com/(reel|p)/|facebook\\.com/.*(videos|reel|watch)|fb\\.watch/").containsMatchIn(u)
@@ -66,12 +71,14 @@ object Fetch {
         val start = System.currentTimeMillis()
         fun secs() = (System.currentTimeMillis() - start) / 1000
         var why = ""
+        lastWhy = ""
         if ("youtube.com" in u || "youtu.be" in u) try {
             return Tube.info(u).also { it.note = "Engine: fast, ${secs()}s" }
         } catch (e: Throwable) {
             Log.e("FastDL", "fast extractor", e)
             why = "\nFast engine error (${secs()}s): ${e.javaClass.simpleName}: ${e.message?.take(300)}"
         }
+        lastWhy = why
         init(c)
         val res = try { query(c, u) } catch (e: Exception) { if (update(c, true)) query(c, u) else throw Exception("${e.message}$why") }
         return res.also { it.note = "Engine: backup, ${secs()}s$why" }
@@ -82,11 +89,11 @@ object Fetch {
         val msg = a.text("Link check ho raha hai…", 16f).apply { setPadding(a.dp(24), a.dp(24), a.dp(24), a.dp(24)) }
         var cancelled = false
         val clock = a.text("0s", 13f).apply { gravity = android.view.Gravity.CENTER }
-        val view = a.column().apply { addView(ProgressBar(a)); addView(msg); addView(clock) }
+        val view = a.column().apply { addView(Orb(a), LinearLayout.LayoutParams(-1, a.dp(120))); addView(msg); addView(clock) }
         val wait = AlertDialog.Builder(a).setView(view).setNegativeButton("Cancel") { _, _ -> cancelled = true }.setCancelable(false).show()
         val began = System.currentTimeMillis()
         clock.post(object : Runnable {
-            override fun run() { if (wait.isShowing) { clock.text = "${(System.currentTimeMillis() - began) / 1000}s"; clock.postDelayed(this, 500) } }
+            override fun run() { if (wait.isShowing) { clock.text = "${(System.currentTimeMillis() - began) / 1000}s$lastWhy"; clock.postDelayed(this, 500) } }
         })
         val h = buildMap { put("User-Agent", WebSettings.getDefaultUserAgent(a)); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
         fun ui(f: () -> Unit) = a.runOnUiThread { if (!cancelled && !a.isDestroyed) f() }
@@ -145,12 +152,12 @@ object Fetch {
         }
         audios.distinctBy { it.s("ext") }.forEach { out += Q("🎵  Audio ${it.s("ext")}${mb(it.bytes())}", it.s("url"), null, it.s("ext"), it.h()) }
         all.firstOrNull { it.s("protocol").startsWith("m3u8") && it.s("manifest_url").isNotEmpty() }
-            ?.let { out += Q("▶  Auto quality (sirf play)", it.s("manifest_url"), null, "m3u8", it.h(), false) }
+            ?.let { out += Q("▶  Stream (saari quality)", it.s("manifest_url"), null, "m3u8", it.h()) }
         return Info(title, out, j.s("thumbnail"), j.s("duration_string"))
     }
 
     fun choose(a: Activity, info: Info) {
-        val sheet = Dialog(a, android.R.style.Theme_Material_Light_NoActionBar)
+        val sheet = Dialog(a, android.R.style.Theme_Material_NoActionBar)
         val page = a.column()
         if (info.thumb.isNotEmpty()) {
             val img = ImageView(a).apply { adjustViewBounds = true; background = a.box("#FFFDF7"); clipToOutline = true }
@@ -171,7 +178,7 @@ object Fetch {
                 setPadding(a.dp(12), a.dp(6), a.dp(6), a.dp(6))
                 addView(a.text(q.label, 15f), LinearLayout.LayoutParams(0, -2, 1f))
                 addView(a.pill("▶", "#BDE0FE") { PlayerActivity.list = info.list; a.startActivity(Intent(a, PlayerActivity::class.java).putExtra("i", i)) }, LinearLayout.LayoutParams(a.dp(60), -2))
-                if (q.save) addView(a.pill("⬇", "#FFD6A5") { sheet.dismiss(); Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) }, LinearLayout.LayoutParams(a.dp(60), -2))
+                if (q.save) addView(a.pill("⬇", "#FFD6A5") { sheet.dismiss(); if (q.ext == "m3u8") Hls.pick(a, info.title, q) else Engine.download(a, "${info.title}.${q.ext}", q.url, q.h, q.audio) }, LinearLayout.LayoutParams(a.dp(60), -2))
             }, a.gap())
         }
         sheet.setContentView(ScrollView(a).apply { addView(page); setBackgroundColor(PAPER); fitsSystemWindows = true })

@@ -123,7 +123,7 @@ class BrowserActivity : Activity() {
 
     private fun showTabs() {
         val list = column()
-        val d = Dialog(this, android.R.style.Theme_Material_Light_NoActionBar)
+        val d = Dialog(this, android.R.style.Theme_Material_NoActionBar)
         list.addView(pill("＋ Naya tab", "#CAFFBF") { d.dismiss(); newTab(HOME) })
         tabs.toList().forEach { t ->
             list.addView(LinearLayout(this).apply {
@@ -156,14 +156,14 @@ class BrowserActivity : Activity() {
         val u = r.url.toString().replace(Regex("&(bytestart|byteend)=\\d+"), "")
         if (t.found.size >= 30 || t.found.any { it.url == u }) return
         val h = HashMap(r.requestHeaders).apply { remove("Range"); CookieManager.getInstance().getCookie(u)?.let { put("Cookie", it) } }
-        t.found.add(Q("${if (ext == "m4a" || ext == "mp3") "🎵" else "🎬"}  Media ${t.found.size + 1}  $ext", u, null, ext, h, ext != "m3u8" && ext != "mpd"))
+        t.found.add(Q(if (ext == "m3u8") "🎬  Main video stream ${t.found.size + 1}" else "${if (ext == "m4a" || ext == "mp3") "🎵" else "🎬"}  Media ${t.found.size + 1}  $ext", u, null, ext, h, ext != "mpd"))
         runOnUiThread { if (!isDestroyed && t === cur && !Fetch.isVideo(t.page)) label.text = "⬇  ${t.found.size} media mile" }
     }
 
     private fun grab() {
         val u = cur.web.url ?: return
         if (cur.found.isEmpty() || "youtu" in u || Fetch.ready(u) != null) Fetch.run(this, u)
-        else Fetch.choose(this, Info((cur.web.title ?: "video").replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80), cur.found.toList(), "", ""))
+        else Fetch.choose(this, Info((cur.web.title ?: "video").replace(Regex("[\\\\/:*?\"<>|\\n]"), "_").take(80), cur.found.sortedByDescending { it.ext == "m3u8" }, "", ""))
     }
 
     private fun exitFull() {
@@ -240,7 +240,7 @@ class DownloadsActivity : Activity() {
         val act = pill("Pause", "#BDE0FE") { if (t.running) t.stop = true else Engine.run(applicationContext, t) }
         val cancel = pill("Hatao", "#FFADAD") {
             t.cancelled = true; t.stop = true
-            if (!t.running) Engine.tmp(applicationContext, t).forEach { it.delete() }
+            if (!t.running) Engine.tmp(applicationContext, t).forEach { it.deleteRecursively() }
             Engine.tasks.remove(t); Engine.store(applicationContext)
         }
         list.addView(column().apply {

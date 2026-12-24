@@ -1,1 +1,1 @@
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android"><item><color android:color="#F1EBDD"/></item><item android:drawable="@drawable/logo" android:gravity="center" android:width="120dp" android:height="120dp"/></layer-list>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android"><item><color android:color="#060A16"/></item><item android:drawable="@drawable/logo" android:gravity="center" android:width="120dp" android:height="120dp"/></layer-list>

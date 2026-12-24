@@ -1,1 +1,1 @@
-<resources><style name="Splash" parent="android:Theme.Material.Light.NoActionBar"><item name="android:windowSplashScreenBackground">#F1EBDD</item><item name="android:windowBackground">@drawable/splash</item></style></resources>
+<resources><style name="Splash" parent="android:Theme.Material.NoActionBar"><item name="android:windowSplashScreenBackground">#060A16</item><item name="android:windowBackground">@drawable/splash</item></style></resources>
