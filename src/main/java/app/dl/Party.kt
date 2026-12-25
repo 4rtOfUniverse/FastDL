@@ -7,13 +7,15 @@ import java.util.concurrent.Executors
 
 /** Watch party room over public MQTT relays. The first digit of a room code says which relay it lives on. */
 object Party {
-    private val relays = listOf("wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "ssl://broker.emqx.io:8883", "ssl://broker.hivemq.com:8883")
+    private val relays = listOf("wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "ssl://broker.emqx.io:8883", "ssl://broker.hivemq.com:8883",
+        "tcp://broker.emqx.io:1883", "tcp://broker.hivemq.com:1883", "ws://broker.hivemq.com:8000/mqtt")
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val id = java.util.UUID.randomUUID().toString().take(8)
     private var client: MqttClient? = null
     private var video = JSONObject()
     private var session = 0
+    var error = ""
     var code = ""; var owner = false; var name = "Dost"
     var connected = false; var approved = false; var autoApprove = false; var guestControl = true
     val members = LinkedHashMap<String, String>()
@@ -24,10 +26,10 @@ object Party {
     val active get() = code.isNotEmpty()
 
     fun start(room: String, isOwner: Boolean, fail: (String) -> Unit) {
-        leave(); code = room; owner = isOwner; approved = isOwner
+        leave(); error = ""; code = room; owner = isOwner; approved = isOwner
         val mine = session
         io.execute {
-            var error = "Room code galat hai"
+            val why = StringBuilder()
             val order = if (isOwner) relays.indices.toList() else listOfNotNull(room.firstOrNull()?.digitToIntOrNull()?.takeIf { it in relays.indices })
             for (i in order) {
                 if (mine != session) return@execute
@@ -48,9 +50,9 @@ object Party {
                     c.subscribe(listen)
                     main.post { if (mine == session) { client = c; code = full; connected = true; if (isOwner) publish() else hello() } else io.execute { runCatching { c.disconnect() } } }
                     return@execute
-                } catch (e: Exception) { error = "Server se connect nahi hua: ${e.message}" }
+                } catch (e: Exception) { why.append(relays[i]).append("\n  ").append(e.cause ?: e).append("\n") }
             }
-            main.post { if (mine == session) { leave(); fail(error) } }
+            main.post { if (mine == session) { leave(); error = why.toString().ifEmpty { "Room code galat hai" }; fail("Server se connect nahi hua") } }
         }
     }
 

@@ -9,26 +9,34 @@ import kotlin.concurrent.thread
 object Share {
     private var server: ServerSocket? = null
     private var file = ""
-    private var link = ""
+    private var path = ""
+    private var started = 0L
 
+    /** Public address if a tunnel is available, otherwise the Wi-Fi address. "" means not ready yet. */
     fun serve(c: Context, uri: String): String {
-        if (uri == file && server != null) return link
-        stop()
-        val public = c.getSharedPreferences("party", 0).getString("public", "").orEmpty()
-        val ip = if (public.isNotEmpty()) "" else NetworkInterface.getNetworkInterfaces().toList()
-            .filter { n -> n.isUp && listOf("wlan", "swlan", "ap").any { n.name.startsWith(it) } }
-            .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress ?: return ""
-        val s = runCatching { ServerSocket(8765) }.getOrElse { ServerSocket(0) }
-        val path = "/fdl/" + java.util.UUID.randomUUID().toString().replace("-", "")
-        server = s; file = uri; link = if (public.isNotEmpty()) "$public$path" else "http://$ip:${s.localPort}$path"
-        val app = c.applicationContext
-        thread {
-            while (!s.isClosed) {
-                val client = runCatching { s.accept() }.getOrNull() ?: break
-                thread { runCatching { client.use { answer(app, Uri.parse(uri), path, it) } } }
+        if (uri != file || server == null) {
+            stop()
+            val s = runCatching { ServerSocket(8765) }.getOrElse { ServerSocket(0) }
+            val route = "/fdl/" + java.util.UUID.randomUUID().toString().replace("-", "")
+            server = s; file = uri; path = route; started = System.currentTimeMillis()
+            val app = c.applicationContext
+            thread {
+                while (!s.isClosed) {
+                    val client = runCatching { s.accept() }.getOrNull() ?: break
+                    thread { runCatching { client.use { answer(app, Uri.parse(uri), route, it) } } }
+                }
             }
         }
-        return link
+        val port = server!!.localPort
+        val manual = c.getSharedPreferences("party", 0).getString("public", "").orEmpty()
+        if (manual.isNotEmpty()) return manual + path
+        Tunnel.start(c.applicationContext, port)
+        Tunnel.url?.let { return it + path }
+        if (Tunnel.alive && System.currentTimeMillis() - started < 30_000) return ""
+        val ip = NetworkInterface.getNetworkInterfaces().toList()
+            .filter { n -> n.isUp && listOf("wlan", "swlan", "ap").any { n.name.startsWith(it) } }
+            .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress ?: return ""
+        return "http://$ip:$port$path"
     }
 
     private fun answer(c: Context, uri: Uri, path: String, s: Socket) {
@@ -59,5 +67,5 @@ object Share {
         }
     }
 
-    fun stop() { runCatching { server?.close() }; server = null; file = "" }
+    fun stop() { runCatching { server?.close() }; server = null; file = ""; Tunnel.stop() }
 }
