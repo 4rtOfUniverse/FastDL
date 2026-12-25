@@ -14,12 +14,13 @@ object Share {
     fun serve(c: Context, uri: String): String {
         if (uri == file && server != null) return link
         stop()
-        val ip = NetworkInterface.getNetworkInterfaces().toList()
+        val public = c.getSharedPreferences("party", 0).getString("public", "").orEmpty()
+        val ip = if (public.isNotEmpty()) "" else NetworkInterface.getNetworkInterfaces().toList()
             .filter { n -> n.isUp && listOf("wlan", "swlan", "ap").any { n.name.startsWith(it) } }
             .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress ?: return ""
-        val s = ServerSocket(0)
+        val s = runCatching { ServerSocket(8765) }.getOrElse { ServerSocket(0) }
         val path = "/fdl/" + java.util.UUID.randomUUID().toString().replace("-", "")
-        server = s; file = uri; link = "http://$ip:${s.localPort}$path"
+        server = s; file = uri; link = if (public.isNotEmpty()) "$public$path" else "http://$ip:${s.localPort}$path"
         val app = c.applicationContext
         thread {
             while (!s.isClosed) {
